@@ -10,7 +10,7 @@ plotly
 paramiko
 scikit-learn
 pyomo
-pulp
+pulp<3  # code uses PULP_CBC_CMD, removed in PuLP 4
 holidays
 gymnasium
 stable-baselines3

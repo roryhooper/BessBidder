@@ -9,6 +9,13 @@ from src.shared.config import (
     START,
     END,
     DATA_PATH,
+    COORDINATED_TRAIN_DATA_CSV,
+    DA_PRICE,
+    DA_PRICE_FORECAST,
+    LOAD_FORECAST,
+    PV_FORECAST,
+    WIND_OFFSHORE_FORECAST,
+    WIND_ONSHORE_FORECAST,
 )
 
 
@@ -17,9 +24,8 @@ def load_input_data(write_test=False) -> tuple[pd.DataFrame, pd.DataFrame]:
     train_start = START.tz_convert("Europe/Berlin").date().isoformat()
     train_end = END.tz_convert("Europe/Berlin").date().isoformat()
 
-    # path=f"df_spot_train_{train_start}_{train_end}_with_features_utc.csv"
-    # TODOD: USE dynamic as soon as epex 15 problem is solved
-    path = "df_spot_train_2019-01-01_2021-12-31_with_features_utc.csv"
+    # feature file written by 04a_transform_data_for_coordinated_multi_market.py
+    path = COORDINATED_TRAIN_DATA_CSV
 
     df_spot_train = pd.read_csv(
         os.path.join(
@@ -56,9 +62,8 @@ def load_input_data(write_test=False) -> tuple[pd.DataFrame, pd.DataFrame]:
         # store new df_spot_test
         df_spot_test.to_csv(
             os.path.join(
-                "data",
-                "simplified_data_jan_with_exaa_and_id_full",
-                "df_spot_test_2023-01-01_2023-12-31_with_features_utc.csv",
+                DATA_PATH,
+                COORDINATED_TRAIN_DATA_CSV.replace("df_spot_train", "df_spot_test"),
             ),
             date_format="%Y-%m-%dT%H:%M:%S%z",
         )
@@ -74,10 +79,10 @@ def prepare_input_data(
 ) -> dict[str, dict[str, np.array]]:
     scalable_features = df[
         [
-            "load_forecast_d_minus_1_1000_total_de_lu_mw",
-            "pv_forecast_d_minus_1_1000_de_lu_mw",
-            "wind_offshore_forecast_d_minus_1_1000_de_lu_mw",
-            "wind_onshore_forecast_d_minus_1_1000_de_lu_mw",
+            LOAD_FORECAST,
+            PV_FORECAST,
+            WIND_OFFSHORE_FORECAST,
+            WIND_ONSHORE_FORECAST,
             "date_month",
             "day_of_week",
             "wind_forecast_daily_mean",
@@ -100,8 +105,8 @@ def prepare_input_data(
             df_scaled,
             df[
                 [
-                    "epex_spot_60min_de_lu_eur_per_mwh",
-                    "epex_spot_15min_de_lu_eur_per_mwh",
+                    DA_PRICE,
+                    DA_PRICE_FORECAST,
                 ]
             ],
         ],
@@ -113,12 +118,12 @@ def prepare_input_data(
     for day in days:
         if df.loc[day.isoformat()][
             [
-                "epex_spot_60min_de_lu_eur_per_mwh",
-                "epex_spot_15min_de_lu_eur_per_mwh",
-                "load_forecast_d_minus_1_1000_total_de_lu_mw",
-                "pv_forecast_d_minus_1_1000_de_lu_mw",
-                "wind_offshore_forecast_d_minus_1_1000_de_lu_mw",
-                "wind_onshore_forecast_d_minus_1_1000_de_lu_mw",
+                DA_PRICE,
+                DA_PRICE_FORECAST,
+                LOAD_FORECAST,
+                PV_FORECAST,
+                WIND_OFFSHORE_FORECAST,
+                WIND_ONSHORE_FORECAST,
                 "date_month",
                 "day_of_week",
                 "wind_forecast_daily_mean",
@@ -130,12 +135,12 @@ def prepare_input_data(
             ]
         ].isna().any().any() or df.loc[day.isoformat()][
             [
-                "epex_spot_60min_de_lu_eur_per_mwh",
-                "epex_spot_15min_de_lu_eur_per_mwh",
-                "load_forecast_d_minus_1_1000_total_de_lu_mw",
-                "pv_forecast_d_minus_1_1000_de_lu_mw",
-                "wind_offshore_forecast_d_minus_1_1000_de_lu_mw",
-                "wind_onshore_forecast_d_minus_1_1000_de_lu_mw",
+                DA_PRICE,
+                DA_PRICE_FORECAST,
+                LOAD_FORECAST,
+                PV_FORECAST,
+                WIND_OFFSHORE_FORECAST,
+                WIND_ONSHORE_FORECAST,
                 "date_month",
                 "day_of_week",
                 "wind_forecast_daily_mean",
@@ -155,37 +160,37 @@ def prepare_input_data(
             {
                 day.isoformat(): {
                     "price_forecast": np.array(
-                        df.loc[day.isoformat()]["epex_spot_15min_de_lu_eur_per_mwh"]
+                        df.loc[day.isoformat()][DA_PRICE_FORECAST]
                         .astype(np.float32)
                         .values
                     ),
                     "price_realized": np.array(
-                        df.loc[day.isoformat()]["epex_spot_60min_de_lu_eur_per_mwh"]
+                        df.loc[day.isoformat()][DA_PRICE]
                         .astype(np.float32)
                         .values
                     ),
-                    "pv_forecast_d_minus_1_1000_de_lu_mw": np.array(
-                        df.loc[day.isoformat()]["pv_forecast_d_minus_1_1000_de_lu_mw"]
+                    PV_FORECAST: np.array(
+                        df.loc[day.isoformat()][PV_FORECAST]
                         .astype(np.float32)
                         .values
                     ),
-                    "wind_onshore_forecast_d_minus_1_1000_de_lu_mw": np.array(
+                    WIND_ONSHORE_FORECAST: np.array(
                         df.loc[day.isoformat()][
-                            "wind_onshore_forecast_d_minus_1_1000_de_lu_mw"
+                            WIND_ONSHORE_FORECAST
                         ]
                         .astype(np.float32)
                         .values
                     ),
-                    "wind_offshore_forecast_d_minus_1_1000_de_lu_mw": np.array(
+                    WIND_OFFSHORE_FORECAST: np.array(
                         df.loc[day.isoformat()][
-                            "wind_offshore_forecast_d_minus_1_1000_de_lu_mw"
+                            WIND_OFFSHORE_FORECAST
                         ]
                         .astype(np.float32)
                         .values
                     ),
-                    "load_forecast_d_minus_1_1000_total_de_lu_mw": np.array(
+                    LOAD_FORECAST: np.array(
                         df.loc[day.isoformat()][
-                            "load_forecast_d_minus_1_1000_total_de_lu_mw"
+                            LOAD_FORECAST
                         ]
                         .astype(np.float32)
                         .values

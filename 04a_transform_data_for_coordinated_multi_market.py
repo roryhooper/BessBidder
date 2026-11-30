@@ -5,7 +5,20 @@ import holidays
 import numpy as np
 import pandas as pd
 
-from src.shared.config import START, END, DATA_PATH
+from src.shared.config import (
+    COORDINATED_TRAIN_DATA_CSV,
+    DA_PRICE,
+    DA_PRICE_FORECAST,
+    DATA_PATH,
+    DATA_PATH_DA,
+    END,
+    HOLIDAY_COUNTRY,
+    LOAD_FORECAST,
+    PV_FORECAST,
+    START,
+    WIND_OFFSHORE_FORECAST,
+    WIND_ONSHORE_FORECAST,
+)
 
 TRAIN_START = START
 TRAIN_END = END
@@ -29,7 +42,9 @@ def make_time_features(df: pd.DataFrame) -> pd.DataFrame:
     # df["date_month_sin"] = np.sin(2 * np.pi * df["date_month"] / 12)
     # df["date_month_cos"] = np.cos(2 * np.pi * df["date_month"] / 12)
 
-    ger_holidays = holidays.country_holidays("DE", years=[2019, 2020, 2021, 2022, 2023])
+    ger_holidays = holidays.country_holidays(
+        HOLIDAY_COUNTRY, years=range(START.year, END.year + 1)
+    )
     ger_holidays = list(ger_holidays.keys())
 
     holiday_dates = np.isin(df.index.date, ger_holidays)
@@ -43,8 +58,8 @@ def make_time_features(df: pd.DataFrame) -> pd.DataFrame:
 def derive_daily_wind_forecast_stats(df: pd.DataFrame) -> pd.DataFrame:
     wind_forecast_sum = df[
         [
-            "wind_onshore_forecast_d_minus_1_1000_de_lu_mw",
-            "wind_offshore_forecast_d_minus_1_1000_de_lu_mw",
+            WIND_ONSHORE_FORECAST,
+            WIND_OFFSHORE_FORECAST,
         ]
     ].sum(axis=1)
 
@@ -59,11 +74,11 @@ def derive_daily_wind_forecast_stats(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def calculate_id_da_spread_and_stats(df: pd.DataFrame) -> pd.DataFrame:
-    spread_id_full_da_h = df["id_full_h"] - df["epex_spot_60min_de_lu_eur_per_mwh"]
+    spread_id_full_da_h = df["id_full_h"] - df[DA_PRICE]
     daily_stats_h = (
         spread_id_full_da_h.resample("D").agg(["mean", "std", "min", "max"]).shift(1)
     )
-    spread_id_full_da_qh = df["id_full_qh"] - df["epex_spot_60min_de_lu_eur_per_mwh"]
+    spread_id_full_da_qh = df["id_full_qh"] - df[DA_PRICE]
     daily_stats_qh = (
         spread_id_full_da_qh.resample("D").agg(["mean", "std", "min", "max"]).shift(1)
     )
@@ -96,17 +111,22 @@ def calculate_id_da_spread_and_stats(df: pd.DataFrame) -> pd.DataFrame:
 
 def create_dataframes():
     df = pd.read_csv(
-        Path("data", "data_2019-01-01_2024-01-01_hourly.csv"),
+        DATA_PATH_DA,
         index_col=0,
         parse_dates=True,
-    ).ffill()
+    ).ffill(limit=2)  # fill short gaps only; days with longer gaps are dropped below
     df.index = df.index.tz_convert("Europe/Berlin")
 
-    missing_days = np.unique([x.date() for x in df[df.isna().any(axis=1)].index])
+    # id_full_h only feeds the hourly spread statistics, which the RL agent does not
+    # use; GB hourly contracts are rarely traded, so it is not required to be complete
+    required = df.drop(columns=["id_full_h"])
+    missing_days = np.unique(
+        [x.date() for x in required[required.isna().any(axis=1)].index]
+    )
 
     df = df[~df.index.to_series().apply(lambda x: x.date()).isin(missing_days)]
 
-    df = df.loc["2019":"2023"].copy()
+    df = df[(df.index >= START) & (df.index < END)].copy()
 
     df = make_time_features(df)
     df = derive_daily_wind_forecast_stats(df)
@@ -114,12 +134,12 @@ def create_dataframes():
 
     df_spot_train = df.loc[TRAIN_START:TRAIN_END][
         [
-            "epex_spot_60min_de_lu_eur_per_mwh",
-            "exaa_spot_15min_de_lu_eur_per_mwh",
-            "load_forecast_d_minus_1_1000_total_de_lu_mw",
-            "pv_forecast_d_minus_1_1000_de_lu_mw",
-            "wind_offshore_forecast_d_minus_1_1000_de_lu_mw",
-            "wind_onshore_forecast_d_minus_1_1000_de_lu_mw",
+            DA_PRICE,
+            DA_PRICE_FORECAST,
+            LOAD_FORECAST,
+            PV_FORECAST,
+            WIND_OFFSHORE_FORECAST,
+            WIND_ONSHORE_FORECAST,
             "date_month",
             "day_of_week",
             "wind_forecast_daily_mean",
@@ -141,17 +161,8 @@ def create_dataframes():
     if not os.path.exists(output_path):
         os.makedirs(output_path)
 
-    train_start = (
-        df_spot_train.index.min().tz_convert("Europe/Berlin").date().isoformat()
-    )
-    train_end = df_spot_train.index.max().tz_convert("Europe/Berlin").date().isoformat()
-
-    df_spot_train.to_csv(
-        Path(
-            output_path,
-            f"df_spot_train_{train_start}_{train_end}_with_features_utc.csv",
-        )
-    )
+    # named after the configured horizon so 04b/04c find it (see config.py)
+    df_spot_train.to_csv(Path(output_path, COORDINATED_TRAIN_DATA_CSV))
 
 
 if __name__ == "__main__":

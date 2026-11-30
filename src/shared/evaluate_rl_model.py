@@ -5,14 +5,16 @@ import matplotlib.pyplot as plt
 import pandas as pd
 import seaborn as sns
 
+from src.shared.config import DA_PRICE
+
 
 def load_data(csv_path: str) -> pd.DataFrame:
     df = pd.read_csv(csv_path, index_col="time", parse_dates=True)
 
-    try:
-        df.index = df.index.tz_localize("utc").tz_convert("Europe/Berlin")
-    except TypeError:
-        df.index = df.index.tz_localize(None).tz_localize("Europe/Berlin")
+    # log timestamps are UTC (written with an offset, so usually parsed tz-aware)
+    if df.index.tz is None:
+        df.index = df.index.tz_localize("utc")
+    df.index = df.index.tz_convert("Europe/Berlin")
     df["action_in_mw"] = (df[["action_1"]] - 1) / 1
     df["date"] = df.index.date
     return df
@@ -120,7 +122,7 @@ def _plot_enhanced_single(df: pd.DataFrame, file_name: str, folder: str) -> None
     ax3.set_ylabel("EPEX Spot Price (Normalized)", color="g")
     ax3.plot(
         df.index,
-        df["epex_spot_60min_de_lu_eur_per_mwh"],
+        df[DA_PRICE],
         label="EPEX Spot Price (Normalized)",
         color="g",
         linestyle="--",
@@ -278,7 +280,7 @@ def evaluate_rl_model(csv_path: str) -> None:
                 [
                     "action_1",
                     "capacity_trade",
-                    "epex_spot_60min_de_lu_eur_per_mwh",
+                    DA_PRICE,
                     "reward",
                     "profit",
                     "obs: soc_t",
@@ -288,12 +290,12 @@ def evaluate_rl_model(csv_path: str) -> None:
             .copy()
         )
         random_sampled_day["action_1"] = (random_sampled_day["action_1"] - 1) / 1
-        random_sampled_day["epex_spot_60min_de_lu_eur_per_mwh"] = (
-            random_sampled_day["epex_spot_60min_de_lu_eur_per_mwh"]
-            - random_sampled_day["epex_spot_60min_de_lu_eur_per_mwh"].min()
+        random_sampled_day[DA_PRICE] = (
+            random_sampled_day[DA_PRICE]
+            - random_sampled_day[DA_PRICE].min()
         ) / (
-            random_sampled_day["epex_spot_60min_de_lu_eur_per_mwh"].max()
-            - random_sampled_day["epex_spot_60min_de_lu_eur_per_mwh"].min()
+            random_sampled_day[DA_PRICE].max()
+            - random_sampled_day[DA_PRICE].min()
         )
 
         _plot_enhanced_single(random_sampled_day, "sample_day.png", report_folder)

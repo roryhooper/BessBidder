@@ -169,5 +169,8 @@ data/*
 output/*
 !output/figures/
 !output/figures/.gitkeep
+# generated figures are derived from licensed EPEX data
+output/figures/*.png
+output/figures/*.pdf
 
 # End of https://www.gitignore.io/api/macos,linux,django,python,pycharm

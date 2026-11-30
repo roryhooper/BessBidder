@@ -40,17 +40,28 @@ from plotting_utils import (
     page_width,
     set_acm_plot_style,
 )
-from results_figures_11 import derive_soc_from_trades
-
 # Package-specific imports
-from src.shared.evaluate_rl_model import load_data
+from src.shared.config import (
+    BUCKET_SIZE,
+    C_RATE,
+    CURRENCY_SYMBOL,
+    DISPLAY_TIMEZONE_LABEL,
+    FILENAME_DA,
+    INTRADAY_PRODUCT_MINUTES,
+    INTRADAY_PRODUCTS_PER_HOUR,
+    MAX_CYCLES_PER_YEAR,
+    MIN_TRADES,
+    OUTPUT_DIR_DA,
+    RTE,
+    START,
+)
 
 if __name__ == "__main__":
     # Set ACM-compatible plot style
     set_acm_plot_style()
 
     # Load day-ahead results
-    path_da = Path("output/single_market/day_ahead_milp/11-12.2020_ACM.csv")
+    path_da = Path(OUTPUT_DIR_DA, FILENAME_DA)
     advanced_drl_da_exaa_qh = pd.read_csv(path_da)
     advanced_drl_da_exaa_qh.index = pd.to_datetime(
         advanced_drl_da_exaa_qh["time"], utc=True
@@ -69,8 +80,11 @@ if __name__ == "__main__":
     )
 
     # Load IDC profit data
+    # same folder layout as src/single_market/rolling_intrinsic.simulate_period
     path_idc_base = Path(
-        "output/single_market/rolling_intrinsic/ri_basic/qh/2020/bs15cr1rto0.86mc365mt10"
+        "output/single_market/rolling_intrinsic/ri_basic/qh",
+        str(START.year),
+        f"bs{BUCKET_SIZE}cr{C_RATE}rto{RTE}mc{MAX_CYCLES_PER_YEAR}mt{MIN_TRADES}",
     )
     advanced_drl_ri_qh = pd.read_csv(Path(os.path.join(path_idc_base, "profit.csv")))
     advanced_drl_ri_qh = advanced_drl_ri_qh.drop_duplicates(subset="day", keep="last")
@@ -91,6 +105,17 @@ if __name__ == "__main__":
     ]
     advanced_drl_da_exaa_qh_daily = advanced_drl_da_exaa_qh_daily[
         ~advanced_drl_da_exaa_qh_daily.index.isin(dates_to_check)
+    ]
+
+    # Compare both markets on the days simulated in both
+    idc_days = pd.to_datetime(advanced_drl_ri_qh["day"], utc=True).dt.tz_convert(
+        "Europe/Berlin"
+    ).dt.date
+    advanced_drl_da_exaa_qh_daily = advanced_drl_da_exaa_qh_daily[
+        advanced_drl_da_exaa_qh_daily.index.isin(set(idc_days))
+    ]
+    advanced_drl_ri_qh = advanced_drl_ri_qh[
+        idc_days.isin(set(advanced_drl_da_exaa_qh_daily.index)).values
     ]
 
     # Combine and sort profit data
@@ -120,13 +145,13 @@ if __name__ == "__main__":
             facecolor=colors["pastel_green"],
             edgecolor="black",
             hatch="//",
-            label=f"IDC: {overall_profit_idc:.2f} €",
+            label=f"IDC: {overall_profit_idc:.2f} {CURRENCY_SYMBOL}",
         ),
         Patch(
             facecolor=colors["pastel_yellow"],
             edgecolor="black",
             hatch="\\",
-            label=f"DA: {overall_profit_da:.2f} €",
+            label=f"DA: {overall_profit_da:.2f} {CURRENCY_SYMBOL}",
         ),
     ]
 
@@ -163,13 +188,14 @@ if __name__ == "__main__":
     axs[0].add_patch(polygon_positive_da)
 
     axs[0].set_xlabel("Day number")
-    axs[0].set_ylabel("Cumulative profit in €")
+    axs[0].set_ylabel(f"Cumulative profit in {CURRENCY_SYMBOL}")
     axs[0].legend(loc="lower right", bbox_to_anchor=(1, 1.02))
     axs[0].legend(
         handles=hatch_legend, loc="upper left", title="Overall Profit", frameon=False
     )
     axs[0].margins(0)
-    axs[0].set_ylim(0, 5000)
+    axs[0].set_ylim(min(0, cumsum_IDC.min(), cumsum_DA.min()) * 1.05,
+                    max(cumsum_IDC.max(), cumsum_DA.max()) * 1.05)
 
     # -------------------------------
     # STATE OF CHARGE (SOC) COMPARISON
@@ -194,9 +220,14 @@ if __name__ == "__main__":
         path_vwaps = Path(os.path.join(path_idc_base, f"vwap/vwaps_{date}.csv"))
         vwaps = pd.read_csv(path_vwaps, index_col=0, header=0)
         date_vwaps = pd.to_datetime(vwaps.index[0]).date()
-        vwaps.columns = pd.date_range(date_vwaps, periods=96, freq="15T")
+        vwaps.columns = pd.date_range(
+            date_vwaps,
+            periods=len(vwaps.columns),
+            freq=f"{INTRADAY_PRODUCT_MINUTES}min",
+        )
         vwaps.index = [
-            pd.to_datetime(x, utc=True).tz_convert("Europe/Berlin").timestamp() - 900
+            pd.to_datetime(x, utc=True).tz_convert("Europe/Berlin").timestamp()
+            - 60 * BUCKET_SIZE
             for x in vwaps.index
         ]
         vwaps.columns = [
@@ -208,7 +239,10 @@ if __name__ == "__main__":
 
         # Compute and align SoC for IDC
         soc_id = derive_soc_from_trades(trades, 1, products[0], products[-1])["soc"]
-        soc_id = pd.DataFrame(soc_id / 4 * 100).iloc[32:]
+        # trading starts 8 h before the delivery day: drop those steps
+        soc_id = pd.DataFrame(soc_id / INTRADAY_PRODUCTS_PER_HOUR * 100).iloc[
+            8 * INTRADAY_PRODUCTS_PER_HOUR :
+        ]
         soc_id.index = [
             pd.to_datetime(x, unit="s", utc=True).tz_convert("Europe/Berlin")
             for x in soc_id.index
@@ -264,12 +298,14 @@ if __name__ == "__main__":
     axs[1].set_xticks(np.arange(0, 101, 50))
     axs[1].set_xlim(0, 100)
 
-    date_range = pd.date_range(
-        soc_da_df.index[0], soc_da_df.index[-1] + pd.Timedelta(minutes=15), freq="2H"
-    )
+    # one simulation day (in the display time zone), ticks on even hours
+    day_start = min(soc_da_df.index[0], soc_id_df.index[0])
+    day_end = day_start + pd.Timedelta(days=1)
+    date_range = pd.date_range(day_start.ceil("2h"), day_end, freq="2h")
+    axs[1].set_ylabel(f"Time ({DISPLAY_TIMEZONE_LABEL})")
     axs[1].set_yticks(date_range)
     axs[1].set_yticklabels(date_range.strftime("%H:%M"))
-    axs[1].set_ylim(date_range[0], date_range[-1])
+    axs[1].set_ylim(day_start, day_end)
 
     # Clean up legend
     handles, labels = plt.gca().get_legend_handles_labels()

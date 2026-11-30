@@ -282,7 +282,7 @@ def execute_etl_transactions_old_format(years: List[int]) -> None:
     ## be aware: 2022 there was a change in data format
     # -> file for 2022 incomplete (new files "Continuous_Trades-MA-yyyymmdd-yyyymmddThhmmsssssZ")
     database = create_engine(
-        f"postgresql://{POSTGRES_USERNAME}@{POSTGRES_DB_HOST}/{THESIS_DB_NAME}"
+        f"postgresql+psycopg2://{POSTGRES_USERNAME}@{POSTGRES_DB_HOST}/{THESIS_DB_NAME}"
     )
     for year in years:
         with tempfile.TemporaryDirectory() as tmpdirname:

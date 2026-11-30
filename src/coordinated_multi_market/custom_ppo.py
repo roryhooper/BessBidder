@@ -16,7 +16,15 @@ from src.coordinated_multi_market.rolling_intrinsic.training_rolling_intrinsic_h
 from src.coordinated_multi_market.rolling_intrinsic.training_rolling_intrinsic_qh_intelligent_stacking import (
     simulate_period_quarterhourly_products,
 )
-from src.shared.config import BUCKET_SIZE, C_RATE, MAX_CYCLES_PER_DAY, MIN_TRADES, RTE
+from src.shared.config import (
+    BUCKET_SIZE,
+    C_RATE,
+    INTRADAY_PRODUCT_MINUTES,
+    INTRADAY_PRODUCTS_PER_HOUR,
+    MAX_CYCLES_PER_DAY,
+    MIN_TRADES,
+    RTE,
+)
 
 
 class CustomPPO(PPO):
@@ -359,7 +367,9 @@ class CustomPPO(PPO):
                 )
             elif intraday_product_type == "QH":
                 product_indexes = pd.date_range(
-                    timestamps[idx], periods=4, freq="15min"
+                    timestamps[idx],
+                    periods=INTRADAY_PRODUCTS_PER_HOUR,
+                    freq=f"{INTRADAY_PRODUCT_MINUTES}min",
                 )
                 for product_index in product_indexes:
                     day_ahead_trades.update(
@@ -370,7 +380,7 @@ class CustomPPO(PPO):
                                 "quantity": net_volume,
                                 "price": price,
                                 "product": timestamps[idx],
-                                "profit": profit / 4,
+                                "profit": profit / INTRADAY_PRODUCTS_PER_HOUR,
                             }
                         }
                     )

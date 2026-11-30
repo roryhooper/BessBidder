@@ -9,6 +9,14 @@ import psycopg2
 from dotenv import load_dotenv
 from sqlalchemy import create_engine
 
+from src.shared.solver import cbc_solver
+from src.shared.config import (
+    DA_PRICE,
+    INTRADAY_PRODUCT_MINUTES,
+    INTRADAY_PRODUCTS_PER_HOUR,
+    INTRADAY_TRANSACTIONS_TABLE,
+)
+
 load_dotenv()
 
 PASSWORD = os.getenv("SQL_PASSWORD")
@@ -24,7 +32,7 @@ POSTGRES_DB_HOST = os.getenv("POSTGRES_DB_HOST")
 CONNECTION = (
     f"postgres://{POSTGRES_USER}{password_for_url}@{POSTGRES_DB_HOST}/{THESIS_DB_NAME}"
 )
-CONNECTION_ALCHEMY = f"postgresql://{POSTGRES_USER}{password_for_url}@{POSTGRES_DB_HOST}/{THESIS_DB_NAME}"
+CONNECTION_ALCHEMY = f"postgresql+psycopg2://{POSTGRES_USER}{password_for_url}@{POSTGRES_DB_HOST}/{THESIS_DB_NAME}"
 conn = psycopg2.connect(CONNECTION)
 conn_alchemy = create_engine(CONNECTION_ALCHEMY)
 cursor = conn.cursor()
@@ -42,9 +50,9 @@ def get_average_prices(
 
     end_of_day = start_of_day
 
-    end_of_day = end_of_day.replace(hour=23, minute=45)
+    end_of_day = end_of_day.replace(hour=23, minute=60 - INTRADAY_PRODUCT_MINUTES)
 
-    table_name = "transactions_intraday_de"
+    table_name = INTRADAY_TRANSACTIONS_TABLE
 
     # transform dates to work with str format
     execution_time_start_str = execution_time_start.strftime("%Y-%m-%d %H:%M:%S")
@@ -79,7 +87,7 @@ def get_average_prices(
     df.set_index("product", inplace=True)
 
     # set index to be all 15 minute intervals from start_of_day to end_of_day, filling missing values with NaN
-    df = df.reindex(pd.date_range(start_of_day, end_of_day, freq="15min"))
+    df = df.reindex(pd.date_range(start_of_day, end_of_day, freq=f"{INTRADAY_PRODUCT_MINUTES}min"))
 
     return df
 
@@ -93,7 +101,7 @@ def get_prices_day(df, execution_time_start, day):
 
     end_of_day = start_of_day
 
-    end_of_day = end_of_day.replace(hour=23, minute=45)
+    end_of_day = end_of_day.replace(hour=23, minute=60 - INTRADAY_PRODUCT_MINUTES)
 
     filtered_df = df[df["execution_time_start"] == execution_time_start]
 
@@ -108,7 +116,7 @@ def get_prices_day(df, execution_time_start, day):
 
     # set index to be all 15 minute intervals from start_of_day to end_of_day, filling missing values with NaN
     filtered_df = filtered_df.reindex(
-        pd.date_range(start_of_day, end_of_day, freq="15min")
+        pd.date_range(start_of_day, end_of_day, freq=f"{INTRADAY_PRODUCT_MINUTES}min")
     )
 
     return filtered_df
@@ -225,7 +233,7 @@ def run_optimization_quarterhours_repositioning(
             )
         )
         * 1.0
-        / 4.0
+        / INTRADAY_PRODUCTS_PER_HOUR
         for i in prices_qh.index
         if not pd.isna(prices_qh.loc[i, "price"])
         and (
@@ -241,7 +249,7 @@ def run_optimization_quarterhours_repositioning(
             - current_buy_qh[i] * 1.0 / efficiency * (prices_qh.loc[i, "price"] + 0.1)
         )
         * 1.0
-        / 4.0
+        / INTRADAY_PRODUCTS_PER_HOUR
         for i in prices_qh.index
         if not pd.isna(prices_qh.loc[i, "price"])
         and (
@@ -260,8 +268,8 @@ def run_optimization_quarterhours_repositioning(
         m_battery += (
             battery_soc[i]
             == battery_soc[previous_index]
-            + net_buy[previous_index] * 1.0 / 4.0
-            - net_sell[previous_index] * 1.0 / 4.0,
+            + net_buy[previous_index] * 1.0 / INTRADAY_PRODUCTS_PER_HOUR
+            - net_sell[previous_index] * 1.0 / INTRADAY_PRODUCTS_PER_HOUR,
             f"BatteryBalance_{i}",
         )
         previous_index = i
@@ -278,7 +286,7 @@ def run_optimization_quarterhours_repositioning(
             m_battery += net_buy[i] <= cap * c_rate, f"BuyRate_{i}"
             m_battery += net_sell[i] <= cap * c_rate, f"SellRate_{i}"
             m_battery += (
-                net_sell[i] * 1.0 / 4.0 <= battery_soc[i],
+                net_sell[i] * 1.0 / INTRADAY_PRODUCTS_PER_HOUR <= battery_soc[i],
                 f"SellVsSOC_{i}",
             )
 
@@ -307,7 +315,7 @@ def run_optimization_quarterhours_repositioning(
 
     # set efficiency as sqrt of roundtrip efficiency
     m_battery += (
-        lpSum(net_buy[i] * 1.0 / 4.0 for i in prices_qh.index) <= max_cycles * cap,
+        lpSum(net_buy[i] * 1.0 / INTRADAY_PRODUCTS_PER_HOUR for i in prices_qh.index) <= max_cycles * cap,
         "MaxCycles",
     )
 
@@ -315,7 +323,7 @@ def run_optimization_quarterhours_repositioning(
     # m_battery.solve(GUROBI(msg=0))
 
     # Solve the problem
-    m_battery.solve(PULP_CBC_CMD(msg=0))
+    m_battery.solve(cbc_solver(msg=0))
 
     # print(f"Status: {LpStatus[m_battery.status]}")
     # print(f"Objective value: {m_battery.objective.value()}")
@@ -338,7 +346,7 @@ def run_optimization_quarterhours_repositioning(
                 "quantity": [current_buy_qh[i].value()],
                 "price": [prices_qh.loc[i, "price"]],
                 "product": [i],
-                "profit": [-current_buy_qh[i].value() * prices_qh.loc[i, "price"] / 4],
+                "profit": [-current_buy_qh[i].value() * prices_qh.loc[i, "price"] / INTRADAY_PRODUCTS_PER_HOUR],
             }
 
             # append new trade using concat
@@ -352,7 +360,7 @@ def run_optimization_quarterhours_repositioning(
                 "quantity": [current_sell_qh[i].value()],
                 "price": [prices_qh.loc[i, "price"]],
                 "product": [i],
-                "profit": [current_sell_qh[i].value() * prices_qh.loc[i, "price"] / 4],
+                "profit": [current_sell_qh[i].value() * prices_qh.loc[i, "price"] / INTRADAY_PRODUCTS_PER_HOUR],
             }
 
             # append new trade using concat
@@ -409,10 +417,10 @@ def get_net_trades(trades, end_date):
     # set hour and minute to 0 (europe/berlin time)
     start_of_day = start_of_day.replace(hour=0, minute=0)
     end_of_day = start_of_day
-    end_of_day = end_of_day.replace(hour=23, minute=45)
+    end_of_day = end_of_day.replace(hour=23, minute=60 - INTRADAY_PRODUCT_MINUTES)
 
     net_trades = net_trades.reindex(
-        pd.date_range(start_of_day, end_of_day, freq="15min")
+        pd.date_range(start_of_day, end_of_day, freq=f"{INTRADAY_PRODUCT_MINUTES}min")
     )
 
     # fill NaN values with 0
@@ -646,7 +654,7 @@ def simulate_period(
         # calculate daily_profit as sum of all_trades["profit"]
         daily_profit = all_trades["profit"].sum()
 
-        current_cycles += net_trades["net_buy"].sum() / 4.0 * roundtrip_eff**0.5
+        current_cycles += net_trades["net_buy"].sum() / INTRADAY_PRODUCTS_PER_HOUR * roundtrip_eff**0.5
 
         # save trades
         all_trades.to_csv(

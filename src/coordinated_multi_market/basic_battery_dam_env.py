@@ -7,7 +7,14 @@ import pandas as pd
 from gymnasium import spaces
 from gymnasium.core import ActType, ObsType
 
-from src.shared.config import TEST_CSV_NAME, TRAIN_CSV_NAME
+from src.shared.config import (
+    DA_PRICE,
+    LOAD_FORECAST,
+    PV_FORECAST,
+    TEST_CSV_NAME,
+    TRAIN_CSV_NAME,
+    WIND_ONSHORE_FORECAST,
+)
 
 SEED = 42
 np.random.seed(SEED)
@@ -200,7 +207,7 @@ class BasicBatteryDAM(gym.Env):
 
         return (
             observation,
-            reward,
+            float(reward),  # numpy 2 keeps float32, gymnasium/SB3 expect a float
             terminated,
             False,
             info,
@@ -309,14 +316,14 @@ class BasicBatteryDAM(gym.Env):
         self._timestamps = self._input_data[self._random_day]["timestamps"]
 
         self._pv_forecast = self._input_data[self._random_day][
-            "pv_forecast_d_minus_1_1000_de_lu_mw"
+            PV_FORECAST
         ]
 
         self._wind_onshore_forecast = self._input_data[self._random_day][
-            "wind_onshore_forecast_d_minus_1_1000_de_lu_mw"
+            WIND_ONSHORE_FORECAST
         ]
         self._load_forecast = self._input_data[self._random_day][
-            "load_forecast_d_minus_1_1000_total_de_lu_mw"
+            LOAD_FORECAST
         ]
 
         self._residual_load_forecast = (
@@ -434,7 +441,7 @@ class BasicBatteryDAM(gym.Env):
                 "episode_id",
                 "timestep",
                 "dam_price_forecast",
-                "epex_spot_60min_de_lu_eur_per_mwh",  # spare market info
+                DA_PRICE,  # spare market info
                 "action_1",  # actions
                 # "action_2",
                 "reward",
@@ -457,7 +464,7 @@ class BasicBatteryDAM(gym.Env):
         log_df.loc[0, "action_1"] = action
         # log_df.loc[0, "action_2"] = actions[1]
         log_df.loc[0, "dam_price_forecast"] = dam_price_forecast
-        log_df.loc[0, "epex_spot_60min_de_lu_eur_per_mwh"] = dam_price
+        log_df.loc[0, DA_PRICE] = dam_price
         log_df.loc[0, "reward"] = reward
         log_df.loc[0, "price_bid"] = price_bid
         log_df.loc[0, "capacity_bid"] = capacity_bid

@@ -18,6 +18,7 @@ import warnings
 warnings.simplefilter(action="ignore", category=FutureWarning)
 
 import os
+import sys
 from pathlib import Path
 
 import matplotlib.pyplot as plt
@@ -34,24 +35,52 @@ from plotting_utils import (
     set_acm_plot_style,
 )
 
+sys.path.append(str(Path(__file__).resolve().parents[2]))
+
+from src.shared.config import (
+    BUCKET_SIZE,
+    C_RATE,
+    CURRENCY_SYMBOL,
+    DISPLAY_TIMEZONE_LABEL,
+    DA_PRICE,
+    INPUT_DIR_DA,
+    INTRADAY_PRODUCT_MINUTES,
+    INTRADAY_PRODUCTS_PER_HOUR,
+    LOGGING_PATH_MYOPIC,
+    MAX_CYCLES_PER_YEAR,
+    MIN_TRADES,
+    RTE,
+)
+
 if __name__ == "__main__":
     set_acm_plot_style()
 
-    path_da = Path("output/myopic_multi_market/day_ahead_milp/11-12.2020_ACM.csv")
+    # same paths as 03_myopic-multi_market.py
+    path_da = Path(INPUT_DIR_DA)
     path_idc_base = Path(
-        "output/myopic_multi_market/rolling_intrinsic_stacked_on_day_ahead_qh/bs15cr1rto0.86mc365mt10"
+        LOGGING_PATH_MYOPIC,
+        "rolling_intrinsic_stacked_on_day_ahead_qh",
+        f"bs{BUCKET_SIZE}cr{C_RATE}rto{RTE}mc{MAX_CYCLES_PER_YEAR}mt{MIN_TRADES}",
     )
 
     # Day-Ahead profit: aggregate daily
     df_da = pd.read_csv(path_da)
     df_da.index = pd.to_datetime(df_da["time"], utc=True).dt.tz_convert("Europe/Berlin")
     df_da = df_da.drop_duplicates(keep="last")
-    df_da["profit"] = df_da["discharge_revenues"] + df_da["charge_costs"]
+    # Value DA positions as they enter the stacked profit.csv (volume x price,
+    # see derive_day_ahead_trades_from_drl_output) so that DA + IDC = SUM.
+    # charge_costs/discharge_revenues include the efficiency loss, which the
+    # rolling intrinsic profits do not.
+    df_da["profit"] = df_da["capacity_trade"] * df_da[DA_PRICE]
     da_daily = df_da.groupby(df_da.index.date)["profit"].sum()
 
     # Intraday Continuous profit: clean & aggregate daily
-    df_idc = pd.read_csv(path_idc_base / "profit.csv", parse_dates=["day"])
+    df_idc = pd.read_csv(path_idc_base / "profit.csv")
     df_idc = df_idc.drop_duplicates(subset="day", keep="last")
+    # offsets differ across DST, so parse via UTC
+    df_idc["day"] = pd.to_datetime(df_idc["day"], utc=True).dt.tz_convert(
+        "Europe/Berlin"
+    )
 
     drop_dates = ["2020-11-15", "2020-12-27", "2020-12-31"]
     df_idc = df_idc[~df_idc["day"].dt.strftime("%Y-%m-%d").isin(drop_dates)]
@@ -69,6 +98,8 @@ if __name__ == "__main__":
         on="date",
         how="inner",
     ).set_index("date")
+    # SoC panel uses the same days as the profit panel
+    idc_daily = idc_daily[idc_daily.index.isin(profits.index)]
 
     profits = profits.sort_values(by="IDC", ascending=True)
     index_hours = range(1, len(profits) + 1)
@@ -76,7 +107,7 @@ if __name__ == "__main__":
     fig, axs = plt.subplots(
         1,
         2,
-        figsize=(page_width / 1.5, page_height / 5),
+        figsize=(page_width / 1.5, page_height / 3.5),
         gridspec_kw={"width_ratios": [2, 1]},
     )
 
@@ -89,19 +120,19 @@ if __name__ == "__main__":
 
     hatch_legend = [
         Patch(
-            facecolor="white", edgecolor="white", label=f"SUM: {overall_profit:.2f} €"
+            facecolor="white", edgecolor="white", label=f"SUM: {overall_profit:.2f} {CURRENCY_SYMBOL}"
         ),
         Patch(
             facecolor=colors["pastel_green"],
             edgecolor="black",
             hatch="//",
-            label=f"IDC: {overall_profit_idc:.2f} €",
+            label=f"IDC: {overall_profit_idc:.2f} {CURRENCY_SYMBOL}",
         ),
         Patch(
             facecolor=colors["pastel_yellow"],
             edgecolor="black",
             hatch="\\",
-            label=f"DA: {overall_profit_da:.2f} €",
+            label=f"DA: {overall_profit_da:.2f} {CURRENCY_SYMBOL}",
         ),
     ]
 
@@ -136,12 +167,15 @@ if __name__ == "__main__":
     axs[0].add_patch(polygon_positive_da)
 
     axs[0].set_xlabel("Day number")
-    axs[0].set_ylabel("Cumulative profit in €")
+    axs[0].set_ylabel(f"Cumulative profit in {CURRENCY_SYMBOL}")
     axs[0].legend(
         handles=hatch_legend, loc="upper left", title="Overall Profit", frameon=False
     )
     axs[0].margins(0)
-    axs[0].set_ylim(0, 5000)
+    axs[0].set_ylim(
+        min(0, cumsum_IDC.min(), cumsum_DA.min()) * 1.05,
+        max(cumsum_IDC.max(), cumsum_DA.max()) * 1.05,
+    )
 
     # -----------------------------------
     # STATE OF CHARGE (SOC) PLOT
@@ -153,42 +187,35 @@ if __name__ == "__main__":
     for i, date in enumerate(idc_daily.index):
         path_trades = path_idc_base / f"trades/trades_{date}.csv"
         trades = pd.read_csv(path_trades, index_col=0)
-        trades.index = (
-            pd.to_datetime(trades.index, utc=True)
-            .tz_convert("Europe/Berlin")
-            .astype("int64")
-            // 10**9
-        )
-        trades["product"] = (
-            pd.to_datetime(trades["product"], utc=True)
-            .dt.tz_convert("Europe/Berlin")
-            .astype("int64")
-            // 10**9
-        )
+        # epoch seconds (datetime unit varies across pandas versions)
+        trades.index = [pd.Timestamp(x).timestamp() for x in trades.index]
+        trades["product"] = [pd.Timestamp(x).timestamp() for x in trades["product"]]
 
         path_vwaps = path_idc_base / f"vwap/vwaps_{date}.csv"
         vwaps = pd.read_csv(path_vwaps, index_col=0)
         date_vwaps = pd.to_datetime(vwaps.index[0]).date()
-        vwaps.columns = pd.date_range(date_vwaps, periods=96, freq="15T")
-        vwaps.index = (
-            pd.to_datetime(vwaps.index, utc=True)
-            .tz_convert("Europe/Berlin")
-            .astype("int64")
-            // 10**9
-            - 900
+        vwaps.columns = pd.date_range(
+            date_vwaps,
+            periods=len(vwaps.columns),
+            freq=f"{INTRADAY_PRODUCT_MINUTES}min",
         )
-        vwaps.columns = (
-            pd.to_datetime(vwaps.columns, utc=True)
-            .tz_convert("Europe/Berlin")
-            .astype("int64")
-            // 10**9
-        )
+        vwaps.index = [
+            pd.to_datetime(x, utc=True).timestamp() - 60 * BUCKET_SIZE
+            for x in vwaps.index
+        ]
+        vwaps.columns = [
+            pd.to_datetime(x, utc=True).tz_convert("Europe/Berlin").timestamp()
+            for x in vwaps.columns
+        ]
         vwaps = vwaps.T.sort_index()
 
         soc_id = derive_soc_from_trades(trades, 1, vwaps.columns[0], vwaps.columns[-1])[
             "soc"
         ]
-        soc_id = pd.DataFrame(soc_id / 4 * 100).iloc[32:]
+        # trading starts 8 h before the delivery day: drop those steps
+        soc_id = pd.DataFrame(soc_id / INTRADAY_PRODUCTS_PER_HOUR * 100).iloc[
+            8 * INTRADAY_PRODUCTS_PER_HOUR :
+        ]
         soc_id.index = pd.to_datetime(soc_id.index, unit="s", utc=True).tz_convert(
             "Europe/Berlin"
         )
@@ -238,17 +265,21 @@ if __name__ == "__main__":
     axs[1].set_xticks(np.arange(0, 101, 50))
     axs[1].set_xlim(0, 100)
 
-    date_range = pd.date_range(
-        soc_da_df.index[0], soc_da_df.index[-1] + pd.Timedelta(minutes=15), freq="2H"
-    )
+    # one simulation day (in the display time zone), ticks on even hours
+    day_start = min(soc_da_df.index[0], soc_id_df.index[0])
+    day_end = day_start + pd.Timedelta(days=1)
+    date_range = pd.date_range(day_start.ceil("2h"), day_end, freq="2h")
+    axs[1].set_ylabel(f"Time ({DISPLAY_TIMEZONE_LABEL})")
     axs[1].set_yticks(date_range)
     axs[1].set_yticklabels(date_range.strftime("%H:%M"))
-    axs[1].set_ylim(date_range[0], date_range[-1])
+    axs[1].set_ylim(day_start, day_end)
 
     # Clean up duplicated legend entries
     handles, labels = axs[1].get_legend_handles_labels()
     by_label = dict(zip(labels, handles))
-    axs[1].legend(by_label.values(), by_label.keys(), loc="lower right")
+    axs[1].legend(
+        by_label.values(), by_label.keys(), loc="lower right", bbox_to_anchor=(1, 1.02)
+    )
 
     plt.tight_layout()
     plt.savefig("output/figures/profit_plot_Myopic_Multi_Market.png")

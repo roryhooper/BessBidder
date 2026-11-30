@@ -9,9 +9,14 @@ from dotenv import load_dotenv
 from loguru import logger
 from pulp import PULP_CBC_CMD, LpMaximize, LpProblem, LpVariable, lpSum  # GUROBI,
 
+from src.shared.solver import cbc_solver
 from src.shared.config import (
     COORDINATED_STACKED_RI_QH_TRAINING_OUTPUT_CSV,
     LOGGING_PATH_COORDINATED,
+    DA_PRICE,
+    INTRADAY_PRODUCT_MINUTES,
+    INTRADAY_PRODUCTS_PER_HOUR,
+    INTRADAY_TRANSACTIONS_TABLE,
 )
 from src.shared.folder_versioning import get_current_dir_version
 
@@ -26,8 +31,10 @@ else:
     password_for_url = ""
 
 POSTGRES_DB_NAME = os.getenv("POSTGRES_DB_NAME")
-CONNECTION = f"postgres://elli{password_for_url}@127.0.0.1/{POSTGRES_DB_NAME}"
-CONNECTION_ALCHEMY = f"postgresql://elli{password_for_url}@127.0.0.1/{POSTGRES_DB_NAME}"
+POSTGRES_USER = os.getenv("POSTGRES_USER")
+POSTGRES_DB_HOST = os.getenv("POSTGRES_DB_HOST")
+CONNECTION = f"postgres://{POSTGRES_USER}{password_for_url}@{POSTGRES_DB_HOST}/{POSTGRES_DB_NAME}"
+CONNECTION_ALCHEMY = f"postgresql+psycopg2://{POSTGRES_USER}{password_for_url}@{POSTGRES_DB_HOST}/{POSTGRES_DB_NAME}"
 
 
 def get_average_prices(
@@ -41,10 +48,10 @@ def get_average_prices(
 
     end_of_day = start_of_day
 
-    end_of_day = end_of_day.replace(hour=23, minute=45)
+    end_of_day = end_of_day.replace(hour=23, minute=60 - INTRADAY_PRODUCT_MINUTES)
     year = start_of_day.year
 
-    table_name = "transactions_intraday_de"
+    table_name = INTRADAY_TRANSACTIONS_TABLE
 
     # transform dates to work with str format
     execution_time_start_str = execution_time_start.strftime("%Y-%m-%d %H:%M:%S")
@@ -79,7 +86,7 @@ def get_average_prices(
     df.set_index("product", inplace=True)
 
     # set index to be all 15 minute intervals from start_of_day to end_of_day, filling missing values with NaN
-    df = df.reindex(pd.date_range(start_of_day, end_of_day, freq="15min"))
+    df = df.reindex(pd.date_range(start_of_day, end_of_day, freq=f"{INTRADAY_PRODUCT_MINUTES}min"))
 
     return df
 
@@ -109,13 +116,13 @@ def derive_day_ahead_trades_from_drl_output(
     df = df[mask]
     df["side"] = ["buy" if x < 0 else "sell" for x in df.capacity_trade]
     df["net_volume"] = [abs(x) for x in df.capacity_trade]
-    df["profit"] = df.capacity_trade * df.epex_spot_60min_de_lu_eur_per_mwh
+    df["profit"] = df.capacity_trade * df[DA_PRICE]
     df.reset_index(inplace=True)
 
     day_ahead_market_clearing = (current_day - pd.Timedelta(days=1)).replace(hour=13)
 
     for _, row in df.iterrows():
-        product_indexes = pd.date_range(row["time"], periods=4, freq="15min")
+        product_indexes = pd.date_range(row["time"], periods=INTRADAY_PRODUCTS_PER_HOUR, freq=f"{INTRADAY_PRODUCT_MINUTES}min")
         for product_index in product_indexes:
             day_ahead_trades.update(
                 {
@@ -123,9 +130,9 @@ def derive_day_ahead_trades_from_drl_output(
                         "execution_time": day_ahead_market_clearing,
                         "side": row["side"],
                         "quantity": row["net_volume"],
-                        "price": row["epex_spot_60min_de_lu_eur_per_mwh"],
+                        "price": row[DA_PRICE],
                         "product": product_index,
-                        "profit": row["profit"] / 4,
+                        "profit": row["profit"] / INTRADAY_PRODUCTS_PER_HOUR,
                     }
                 }
             )
@@ -230,7 +237,7 @@ def run_optimization_quarterhours_repositioning(
             )
         )
         * 1.0
-        / 4.0
+        / INTRADAY_PRODUCTS_PER_HOUR
         for i in prices_qh.index
         if not pd.isna(prices_qh.loc[i, "price"])
         and (
@@ -246,7 +253,7 @@ def run_optimization_quarterhours_repositioning(
             - current_buy_qh[i] * 1.0 / efficiency * (prices_qh.loc[i, "price"] + 0.1)
         )
         * 1.0
-        / 4.0
+        / INTRADAY_PRODUCTS_PER_HOUR
         for i in prices_qh.index
         if not pd.isna(prices_qh.loc[i, "price"])
         and (
@@ -265,8 +272,8 @@ def run_optimization_quarterhours_repositioning(
         m_battery += (
             battery_soc[i]
             == battery_soc[previous_index]
-            + net_buy[previous_index] * 1.0 / 4.0
-            - net_sell[previous_index] * 1.0 / 4.0,
+            + net_buy[previous_index] * 1.0 / INTRADAY_PRODUCTS_PER_HOUR
+            - net_sell[previous_index] * 1.0 / INTRADAY_PRODUCTS_PER_HOUR,
             f"BatteryBalance_{i}",
         )
         previous_index = i
@@ -283,7 +290,7 @@ def run_optimization_quarterhours_repositioning(
             m_battery += net_buy[i] <= cap * c_rate, f"BuyRate_{i}"
             m_battery += net_sell[i] <= cap * c_rate, f"SellRate_{i}"
             m_battery += (
-                net_sell[i] * 1 / 4.0 <= battery_soc[i],
+                net_sell[i] * 1 / INTRADAY_PRODUCTS_PER_HOUR <= battery_soc[i],
                 f"SellVsSOC_{i}",
             )
 
@@ -312,7 +319,7 @@ def run_optimization_quarterhours_repositioning(
 
     # set efficiency as sqrt of roundtrip efficiency
     m_battery += (
-        lpSum(net_buy[i] * 1.0 / 4.0 for i in prices_qh.index) <= max_cycles * cap,
+        lpSum(net_buy[i] * 1.0 / INTRADAY_PRODUCTS_PER_HOUR for i in prices_qh.index) <= max_cycles * cap,
         "MaxCycles",
     )
 
@@ -320,7 +327,7 @@ def run_optimization_quarterhours_repositioning(
     # m_battery.solve(GUROBI(msg=0))
 
     # Solve the problem
-    m_battery.solve(PULP_CBC_CMD(msg=0))
+    m_battery.solve(cbc_solver(msg=0))
 
     # print(f"Status: {LpStatus[m_battery.status]}")
     # print(f"Objective value: {m_battery.objective.value()}")
@@ -343,7 +350,7 @@ def run_optimization_quarterhours_repositioning(
                 "quantity": [current_buy_qh[i].value()],
                 "price": [prices_qh.loc[i, "price"]],
                 "product": [i],
-                "profit": [-current_buy_qh[i].value() * prices_qh.loc[i, "price"] / 4],
+                "profit": [-current_buy_qh[i].value() * prices_qh.loc[i, "price"] / INTRADAY_PRODUCTS_PER_HOUR],
             }
 
             # append new trade using concat
@@ -357,7 +364,7 @@ def run_optimization_quarterhours_repositioning(
                 "quantity": [current_sell_qh[i].value()],
                 "price": [prices_qh.loc[i, "price"]],
                 "product": [i],
-                "profit": [current_sell_qh[i].value() * prices_qh.loc[i, "price"] / 4],
+                "profit": [current_sell_qh[i].value() * prices_qh.loc[i, "price"] / INTRADAY_PRODUCTS_PER_HOUR],
             }
 
             # append new trade using concat
@@ -414,10 +421,10 @@ def get_net_trades(trades, end_date):
     # set hour and minute to 0 (europe/berlin time)
     start_of_day = start_of_day.replace(hour=0, minute=0)
     end_of_day = start_of_day
-    end_of_day = end_of_day.replace(hour=23, minute=45)
+    end_of_day = end_of_day.replace(hour=23, minute=60 - INTRADAY_PRODUCT_MINUTES)
 
     net_trades = net_trades.reindex(
-        pd.date_range(start_of_day, end_of_day, freq="15min")
+        pd.date_range(start_of_day, end_of_day, freq=f"{INTRADAY_PRODUCT_MINUTES}min")
     )
 
     # fill NaN values with 0
@@ -561,8 +568,8 @@ def create_quarterhourly_reporting(all_trades, start_day):
     if df.empty:
         complete_index = pd.date_range(
             start_day,
-            start_day + pd.Timedelta(days=1) - pd.Timedelta(minutes=15),
-            freq="15min",
+            start_day + pd.Timedelta(days=1) - pd.Timedelta(minutes=INTRADAY_PRODUCT_MINUTES),
+            freq=f"{INTRADAY_PRODUCT_MINUTES}min",
         )
         complete_df = pd.DataFrame(
             index=complete_index, columns=["net_quantity", "vwap", "total_profit"]
@@ -574,11 +581,11 @@ def create_quarterhourly_reporting(all_trades, start_day):
     df["net_quantity"] = df.apply(
         lambda x: -x["quantity"] if x["side"] == "buy" else x["quantity"], axis=1
     )
-    net_quantity = df.groupby("product")["net_quantity"].sum() / 4
+    net_quantity = df.groupby("product")["net_quantity"].sum() / INTRADAY_PRODUCTS_PER_HOUR
 
-    df["vwap"] = df["price"] * df["quantity"] / 4
+    df["vwap"] = df["price"] * df["quantity"] / INTRADAY_PRODUCTS_PER_HOUR
     vwap = df.groupby("product").apply(
-        lambda x: x["vwap"].sum() / x["quantity"].sum() / 4
+        lambda x: x["vwap"].sum() / x["quantity"].sum() / INTRADAY_PRODUCTS_PER_HOUR
     )
 
     total_profit = df.groupby("product")["profit"].sum()
@@ -588,8 +595,8 @@ def create_quarterhourly_reporting(all_trades, start_day):
     summary = summary.reindex(
         index=pd.date_range(
             start_day,
-            start_day + pd.Timedelta(days=1) - pd.Timedelta(minutes=15),
-            freq="15min",
+            start_day + pd.Timedelta(days=1) - pd.Timedelta(minutes=INTRADAY_PRODUCT_MINUTES),
+            freq=f"{INTRADAY_PRODUCT_MINUTES}min",
         )
     )
     summary.index.name = "product"
