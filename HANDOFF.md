@@ -39,8 +39,13 @@ Earlier results, for context only (different windows or settings, not comparable
 ## Steps on the local machine
 
 ### 1. Code
+The branch was not pushed to GitHub (no credentials on HX2). It is in the bundle as a git
+bundle. In an existing clone of the fork (it needs `main` at `a7ca318`):
 ```bash
-git fetch origin && git checkout parallelisation && git pull
+unzip -j bessbidder_handoff_2026-12-01.zip bessbidder-parallelisation.bundle -d /tmp
+git fetch /tmp/bessbidder-parallelisation.bundle parallelisation:parallelisation
+git checkout parallelisation
+git push -u origin parallelisation        # optional, from a machine with GitHub access
 ```
 
 ### 2. Environment
@@ -52,7 +57,7 @@ git fetch origin && git checkout parallelisation && git pull
 ### 3. Unpack the bundle (from HX2)
 ```bash
 scp <user>@login.hx2.hpc.ic.ac.uk:~/bessbidder_handoff_2026-12-01.zip .
-unzip bessbidder_handoff_2026-12-01.zip -d <repo root>       # paths are relative to the repo root
+unzip bessbidder_handoff_2026-12-01.zip -d <repo root>       # paths are relative to the repo root; after step 1
 cd <repo root> && shasum -a 256 -c HANDOFF_BUNDLE_SHA256SUMS
 ln -s ../../data runs/GB_2024-03-01_2025-03-03/data           # run folders expect data -> ../../data
 ln -s ../../data runs/GB_2025-01-01_2025-03-02/data
