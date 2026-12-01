@@ -11,6 +11,7 @@ from src.shared.config import (
     DA_PRICE,
     LOAD_FORECAST,
     PV_FORECAST,
+    REWARD_SCALE,
     TEST_CSV_NAME,
     TRAIN_CSV_NAME,
     WIND_ONSHORE_FORECAST,
@@ -144,7 +145,8 @@ class BasicBatteryDAM(gym.Env):
         else:
             realized_quantity = 0
 
-        reward = clearing_price * realized_quantity / (85 / 24)
+        # daily profit normalised by REWARD_SCALE (85 in the original DE study)
+        reward = clearing_price * realized_quantity / (REWARD_SCALE / 24)
 
         delta_soc = 0
         delta_soc = (-1) * realized_quantity
@@ -182,7 +184,9 @@ class BasicBatteryDAM(gym.Env):
 
             # check if we have capacity left in battery
             if self._current_soc > 0:
-                # penalty because missed profit
+                # penalty because missed profit. In reward units, not currency, so it
+                # stays 85/24 when REWARD_SCALE changes: rewards are normalised to the
+                # same typical size in every market, and so is this penalty.
                 penalty = self._current_soc * (85 / 24)
                 reward = -penalty
 

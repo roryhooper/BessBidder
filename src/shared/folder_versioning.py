@@ -28,6 +28,13 @@ def create_new_dir_version(dir_path):
     return folder_path
 
 
+def selected_run_number(dir_path) -> str:
+    """Run (version folder) to evaluate: BESS_MODEL_RUN if set, else the latest."""
+    if os.getenv("BESS_MODEL_RUN"):
+        return os.environ["BESS_MODEL_RUN"]
+    return os.path.basename(get_current_dir_version(dir_path))
+
+
 def make_versioned_dir(dir_path):
     exisiting_dirs = os.listdir(dir_path)
     exisiting_dirs = [int(x) for x in exisiting_dirs]

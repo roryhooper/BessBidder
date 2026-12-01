@@ -8,6 +8,7 @@ from sklearn.preprocessing import MinMaxScaler
 from src.shared.config import (
     START,
     END,
+    TEST_START,
     DATA_PATH,
     COORDINATED_TRAIN_DATA_CSV,
     DA_PRICE,
@@ -43,20 +44,25 @@ def load_input_data(write_test=False) -> tuple[pd.DataFrame, pd.DataFrame]:
         (df_spot_train.index > TRAIN_START) & (df_spot_train.index < TRAIN_END)
     ]
 
-    # Step 1: Identify unique days (year-week pairs)
-    df_spot_train["day"] = df_spot_train.index.to_period("d")  # Extract day information
+    if TEST_START is not None:
+        # chronological split: hold out TEST_START..END (see config.py)
+        df_spot_test = df_spot_train[df_spot_train.index >= TEST_START]
+        df_spot_train = df_spot_train[df_spot_train.index < TEST_START]
+    else:
+        # Step 1: Identify unique days (year-week pairs)
+        df_spot_train["day"] = df_spot_train.index.to_period("d")  # Extract day information
 
-    # Step 2: Randomly select a few days for the test set
-    rng = np.random.default_rng(seed=42)  # Create a random generator with a seed
-    test_days = rng.choice(df_spot_train["day"].unique(), size=5, replace=False)
+        # Step 2: Randomly select a few days for the test set
+        rng = np.random.default_rng(seed=42)  # Create a random generator with a seed
+        test_days = rng.choice(df_spot_train["day"].unique(), size=5, replace=False)
 
-    # Step 3: Split into train and test sets
-    df_spot_test = df_spot_train[df_spot_train["day"].isin(test_days)]
-    df_spot_train = df_spot_train[~df_spot_train["day"].isin(test_days)]
+        # Step 3: Split into train and test sets
+        df_spot_test = df_spot_train[df_spot_train["day"].isin(test_days)]
+        df_spot_train = df_spot_train[~df_spot_train["day"].isin(test_days)]
 
-    # Drop the 'week' column (optional)
-    df_spot_train = df_spot_train.drop(columns="day")
-    df_spot_test = df_spot_test.drop(columns="day")
+        # Drop the 'week' column (optional)
+        df_spot_train = df_spot_train.drop(columns="day")
+        df_spot_test = df_spot_test.drop(columns="day")
 
     if write_test == True:
         # store new df_spot_test
@@ -75,8 +81,14 @@ def load_input_data(write_test=False) -> tuple[pd.DataFrame, pd.DataFrame]:
 
 
 def prepare_input_data(
-    df: pd.DataFrame, versioned_scaler_path: str
+    df: pd.DataFrame, versioned_scaler_path: str, fit_scaler: bool = True
 ) -> dict[str, dict[str, np.array]]:
+    """Scale features and split into per-day inputs for BasicBatteryDAM.
+
+    fit_scaler=True (training, 04b) fits the MinMax scaler on df and saves it to
+    versioned_scaler_path. fit_scaler=False (evaluation, 04c) loads that saved scaler,
+    so test days are scaled with the training ranges, as the agent saw them.
+    """
     scalable_features = df[
         [
             LOAD_FORECAST,
@@ -93,13 +105,17 @@ def prepare_input_data(
             "spread_id_full_da_qh_max",
         ]
     ].copy()
-    scaler = MinMaxScaler()
-    scaler.fit(scalable_features)
+    scaler_file = os.path.join(versioned_scaler_path, "scaler.pkl")
+    if fit_scaler:
+        scaler = MinMaxScaler()
+        scaler.fit(scalable_features)
+        joblib.dump(scaler, scaler_file)
+    else:
+        scaler = joblib.load(scaler_file)
     features_scaled = scaler.transform(scalable_features)
     df_scaled = pd.DataFrame(
         features_scaled, columns=scalable_features.columns, index=df.index
     )
-    joblib.dump(scaler, os.path.join(versioned_scaler_path, "scaler.pkl"))
     df = pd.concat(
         [
             df_scaled,
@@ -236,6 +252,17 @@ def prepare_input_data(
             }
         )
     return input_dict
+
+
+def agent_dates(df: pd.DataFrame, input_data: dict) -> list:
+    """Hourly timestamps (Europe/Berlin) of the days the agent was run on.
+
+    prepare_input_data keys days by the UTC date of the feature index and skips
+    incomplete or NaN days, so only those days have DRL day-ahead bids for the
+    rolling intrinsic to stack on.
+    """
+    utc_days = pd.Index(df.index.tz_convert("utc").date).map(lambda d: d.isoformat())
+    return df[utc_days.isin(list(input_data))].index.tz_convert("Europe/Berlin").tolist()
 
 
 # Define a linear learning rate schedule

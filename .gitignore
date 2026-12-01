@@ -174,3 +174,12 @@ output/figures/*.png
 output/figures/*.pdf
 
 # End of https://www.gitignore.io/api/macos,linux,django,python,pycharm
+# Slurm job logs and per-run outputs (may contain licensed market data)
+slurm/logs/*
+!slurm/logs/.gitkeep
+runs/
+*.pdf
+CLAUDE.md
+*.sh
+*.sbatch
+EPEX_GB_RETRIEVAL.md

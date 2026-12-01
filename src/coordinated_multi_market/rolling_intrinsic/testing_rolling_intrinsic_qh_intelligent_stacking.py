@@ -1,5 +1,6 @@
 import os
 import warnings
+from concurrent.futures import as_completed
 
 import numpy as np
 import pandas as pd
@@ -16,6 +17,7 @@ from src.shared.config import (
     INTRADAY_PRODUCTS_PER_HOUR,
     INTRADAY_TRANSACTIONS_TABLE,
 )
+from src.shared.parallel import get_ri_executor, ri_workers
 
 load_dotenv()
 
@@ -707,6 +709,160 @@ def simulate_period_stacked_quarterhourly_products(
         current_day = current_day + pd.Timedelta(days=1) + pd.Timedelta(hours=2)
 
 
+
+
+def _select_days(list_dates):
+    """Delivery days the original sequential loop visited: every 24th hourly entry of
+    list_dates, continuing while round(entries_left / 24) > 1 after a day.
+
+    Each date is kept once: on a 25-hour (autumn clock change) day the 24th entry is
+    still the same date, which the original loop simulated and counted twice.
+    """
+    days, seen, index = [], set(), 0
+    while True:
+        date = list_dates[index].date()
+        if date not in seen:
+            seen.add(date)
+            days.append(list_dates[index])
+        if round((len(list_dates) - index) / 24) > 1:
+            index += 24
+        else:
+            return days
+
+
+def _simulate_stacked_day(
+    current_day,
+    drl_output,
+    tradepath,
+    vwappath,
+    discount_rate,
+    bucket_size,
+    c_rate,
+    roundtrip_eff,
+    max_cycles,
+    min_trades,
+):
+    """Rolling intrinsic for one delivery day on top of its DRL day-ahead trades.
+
+    Body of the former per-day loop of simulate_days_stacked_quarterhourly_products,
+    unchanged. Days are independent (the cycle limit per day is max_cycles / 365), so
+    they can run in parallel worker processes. Writes the day's trades and VWAP files
+    and returns (daily_profit, cycles of this day).
+    """
+    current_day = current_day.replace(hour=0, minute=0, second=0, microsecond=0)
+
+    print("current_day: ", current_day)
+
+    all_trades = pd.DataFrame(
+        columns=["execution_time", "side", "quantity", "price", "product", "profit"]
+    )
+    net_trades = pd.DataFrame(
+        columns=["sum_buy", "sum_sell", "net_buy", "net_sell", "product"]
+    )
+
+    day_ahead_trades_drl = derive_day_ahead_trades_from_drl_output(
+        drl_output, current_day
+    )
+    all_trades = pd.concat([all_trades, day_ahead_trades_drl])
+
+    # set trading_start to current_day minus 3 hours
+    trading_start = current_day - pd.Timedelta(hours=8)
+    # set trading_end to current_day plus 1 day
+    trading_end = current_day + pd.Timedelta(days=1)
+
+    # set execution_time_start to trading_start
+    execution_time_start = trading_start
+    # set execution_time_end to trading_start plus 15 minutes
+    execution_time_end = trading_start + pd.Timedelta(minutes=bucket_size)
+
+    allowed_cycles = max_cycles / 365
+
+    vwap_filename = os.path.join(
+        vwappath, "vwaps_" + current_day.strftime("%Y-%m-%d") + ".csv"
+    )
+
+    while execution_time_end < trading_end:
+        # get average price for BUY orders
+        vwap = get_average_prices(
+            "BUY",
+            execution_time_start,
+            execution_time_end,
+            trading_end,
+            min_trades=min_trades,
+        )
+
+        vwaps_for_logging = vwap.copy().rename(columns={"price": execution_time_end}).T
+        if not os.path.exists(vwap_filename):
+            vwaps_for_logging.to_csv(vwap_filename, mode="a", header=True, index=True)
+        elif os.path.exists(vwap_filename) and (execution_time_start == trading_start):
+            # file left by an earlier run of this day: start it again, with header
+            # (the original wrote header=False here, losing the header on re-runs)
+            os.remove(vwap_filename)
+            vwaps_for_logging.to_csv(vwap_filename, mode="a", header=True, index=True)
+        else:
+            vwaps_for_logging.to_csv(vwap_filename, mode="a", header=False, index=True)
+
+        net_trades = get_net_trades(all_trades, trading_end)
+
+        # if all vwap["price"] are NaN
+        if vwap["price"].isnull().all():
+            execution_time_start = execution_time_end
+            execution_time_end = execution_time_start + pd.Timedelta(
+                minutes=bucket_size
+            )
+            continue
+        else:
+            try:
+                results, trades, profit = run_optimization_quarterhours_repositioning(
+                    vwap,
+                    execution_time_start,
+                    1,
+                    c_rate,
+                    roundtrip_eff,
+                    allowed_cycles,
+                    discount_rate,
+                    net_trades,
+                )
+                # append trades to all_trades using concat
+                all_trades = pd.concat([all_trades, trades])
+            except ValueError:  # TODO: see if ValueError is right
+                print("Error in optimization")
+                print("execution_time_start: ", execution_time_start)
+                execution_time_start = execution_time_end
+                execution_time_end = execution_time_start + pd.Timedelta(
+                    minutes=bucket_size
+                )
+
+                continue
+
+        execution_time_start = execution_time_end
+        execution_time_end = execution_time_start + pd.Timedelta(minutes=bucket_size)
+
+    # calculate daily_profit as sum of all_trades["profit"]
+    daily_profit = all_trades["profit"].sum()
+    day_cycles = net_trades["net_buy"].sum() / INTRADAY_PRODUCTS_PER_HOUR
+
+    # save trades
+    all_trades.to_csv(
+        os.path.join(tradepath, "trades_" + current_day.strftime("%Y-%m-%d") + ".csv"),
+        index=False,
+    )
+
+    return daily_profit, day_cycles
+
+
+def _write_profits(profitpath, per_day):
+    """profit.csv in day order; cycles is the running total, as before."""
+    rows, total_cycles = [], 0.0
+    for day in sorted(per_day):
+        profit, cycles = per_day[day]
+        total_cycles += cycles
+        rows.append([day, profit, total_cycles])
+    pd.DataFrame(rows, columns=["day", "profit", "cycles"]).to_csv(
+        profitpath, index=False
+    )
+
+
 def simulate_days_stacked_quarterhourly_products(
     da_bids_path: str,
     output_path: str,
@@ -718,6 +874,12 @@ def simulate_days_stacked_quarterhourly_products(
     max_cycles,
     min_trades,
 ):
+    """Rolling intrinsic stacked on the DRL day-ahead bids, for the days in list_dates.
+
+    Days run in parallel worker processes (src/shared/parallel.py). profit.csv is
+    rewritten in day order after each finished day, so an interrupted run resumes
+    with the days that are not in it yet.
+    """
     log_message = (
         "Running Rolling intrinsic QH with the following parameters:\n"
         "Number of entries: {len_list_dates}\n"
@@ -741,202 +903,56 @@ def simulate_days_stacked_quarterhourly_products(
 
     tradepath = os.path.join(output_path, "trades")
     vwappath = os.path.join(output_path, "vwap")
+    os.makedirs(tradepath, exist_ok=True)
+    os.makedirs(vwappath, exist_ok=True)
 
-    # create directory if it doesn't exist
-    if not os.path.exists(output_path):
-        os.makedirs(output_path)
-
-    if not os.path.exists(tradepath):
-        os.makedirs(tradepath)
-
-    if not os.path.exists(vwappath):
-        os.makedirs(vwappath)
-
+    # days finished by an earlier run: {day: (profit, cycles of that day)}
     profitpath = os.path.join(output_path, "profit.csv")
-    # check if profits.csv exists in path
+    per_day = {}
     if os.path.exists(profitpath):
-        # read profits.csv
-        profits = pd.read_csv(profitpath)
-    else:
-        # create profits.csv
-        profits = pd.DataFrame(columns=["day", "profit", "cycles"])
-
-    if len(profits) > 0:
-        # set current_day to last "day" in profits.csv
-        current_day = (
-            pd.Timestamp(profits.iloc[-1]["day"], tz="Europe/Berlin")
-            + pd.Timedelta(days=1)
-            + pd.Timedelta(hours=2)
-        )
-        # set current_cycles to last "cycles" in profits.csv
-        current_cycles = profits.iloc[-1]["cycles"]
-    else:
-        current_day = list_dates[0]
-        current_index = 0
-        current_cycles = 0
+        done = pd.read_csv(profitpath)
+        if len(done) > 0:
+            done_days = pd.to_datetime(done["day"], utc=True).dt.tz_convert(
+                "Europe/Berlin"
+            )
+            day_cycles = done["cycles"].diff().fillna(done["cycles"])
+            per_day = {
+                day: (profit, cycles)
+                for day, profit, cycles in zip(done_days, done["profit"], day_cycles)
+            }
 
     drl_output = pd.read_csv(da_bids_path, index_col="time", parse_dates=True)
     drl_output.index = drl_output.index.tz_convert("Europe/Berlin")
 
-    net_trades = pd.DataFrame(
-        columns=["sum_buy", "sum_sell", "net_buy", "net_sell", "product"]
+    finished = {day.date() for day in per_day}
+    days = [
+        day
+        for day in _select_days(list_dates)
+        if day.replace(hour=0, minute=0).date() not in finished
+    ]
+    logger.info(
+        f"{len(days)} days to simulate ({len(finished)} already in profit.csv), "
+        f"{ri_workers()} worker processes"
     )
 
-    days_left = 2
-
-    while days_left > 1:
-        current_index = list_dates.index(current_day)
-        current_day = current_day.replace(hour=0, minute=0, second=0, microsecond=0)
-
-        print("current_day: ", current_day)
-
-        all_trades = pd.DataFrame(
-            columns=["execution_time", "side", "quantity", "price", "product", "profit"]
-        )
-
-        day_ahead_trades_drl = derive_day_ahead_trades_from_drl_output(
-            drl_output, current_day
-        )
-        all_trades = pd.concat([all_trades, day_ahead_trades_drl])
-
-        # set trading_start to current_day minus 3 hours
-        trading_start = current_day - pd.Timedelta(hours=8)
-        # set trading_end to current_day plus 1 day
-        trading_end = current_day + pd.Timedelta(days=1)
-
-        print("trading_start: ", trading_start)
-        print("trading_end: ", trading_end)
-
-        # set execution_time_start to trading_start
-        execution_time_start = trading_start
-        # set execution_time_end to trading_start plus 15 minutes
-        execution_time_end = trading_start + pd.Timedelta(minutes=bucket_size)
-
-        # calculate number of days until end_day
-        days_left = round((len(list_dates) - current_index) / 24)
-
-        allowed_cycles = max_cycles / 365
-
-        # allowed_cycles = (500 - current_cycles) / days_left
-
-        print("Days left: ", days_left)
-        print("Current cycles: ", current_cycles)
-        print("Allowed cycles: ", allowed_cycles)
-
-        while execution_time_end < trading_end:
-            # get average price for BUY orders
-            vwap = get_average_prices(
-                "BUY",
-                execution_time_start,
-                execution_time_end,
-                trading_end,
-                min_trades=min_trades,
-            )
-
-            vwaps_for_logging = (
-                vwap.copy().rename(columns={"price": execution_time_end}).T
-            )
-            vwap_filename = os.path.join(
-                vwappath, "vwaps_" + current_day.strftime("%Y-%m-%d") + ".csv"
-            )
-            if not os.path.exists(vwap_filename):
-                vwaps_for_logging.to_csv(
-                    os.path.join(
-                        vwappath, "vwaps_" + current_day.strftime("%Y-%m-%d") + ".csv"
-                    ),
-                    mode="a",
-                    header=True,
-                    index=True,
-                )
-            elif os.path.exists(vwap_filename) and (
-                execution_time_start == trading_start
-            ):
-                os.remove(vwap_filename)
-                vwaps_for_logging.to_csv(
-                    os.path.join(
-                        vwappath, "vwaps_" + current_day.strftime("%Y-%m-%d") + ".csv"
-                    ),
-                    mode="a",
-                    header=False,
-                    index=True,
-                )
-            else:
-                vwaps_for_logging.to_csv(
-                    os.path.join(
-                        vwappath, "vwaps_" + current_day.strftime("%Y-%m-%d") + ".csv"
-                    ),
-                    mode="a",
-                    header=False,
-                    index=True,
-                )
-
-            net_trades = get_net_trades(all_trades, trading_end)
-
-            # if all vwap["price"] are NaN
-            if vwap["price"].isnull().all():
-                execution_time_start = execution_time_end
-                execution_time_end = execution_time_start + pd.Timedelta(
-                    minutes=bucket_size
-                )
-                continue
-            else:
-                try:
-                    results, trades, profit = (
-                        run_optimization_quarterhours_repositioning(
-                            vwap,
-                            execution_time_start,
-                            1,
-                            c_rate,
-                            roundtrip_eff,
-                            allowed_cycles,
-                            discount_rate,
-                            net_trades,
-                        )
-                    )
-                    # append trades to all_trades using concat
-                    all_trades = pd.concat([all_trades, trades])
-                except ValueError:  # TODO: see if ValueError is right
-                    print("Error in optimization")
-                    print("execution_time_start: ", execution_time_start)
-                    execution_time_start = execution_time_end
-                    execution_time_end = execution_time_start + pd.Timedelta(
-                        minutes=bucket_size
-                    )
-
-                    continue
-
-            execution_time_start = execution_time_end
-            execution_time_end = execution_time_start + pd.Timedelta(
-                minutes=bucket_size
-            )
-
-        # calculate daily_profit as sum of all_trades["profit"]
-        daily_profit = all_trades["profit"].sum()
-
-        current_cycles += net_trades["net_buy"].sum() / INTRADAY_PRODUCTS_PER_HOUR
-
-        # save trades
-        all_trades.to_csv(
-            os.path.join(
-                tradepath, "trades_" + current_day.strftime("%Y-%m-%d") + ".csv"
-            ),
-            index=False,
-        )
-
-        # append daily_profit to profits.csv using concat
-        profits = pd.concat(
-            [
-                profits,
-                pd.DataFrame(
-                    [[current_day, daily_profit, current_cycles]],
-                    columns=["day", "profit", "cycles"],
-                ),
-            ]
-        )
-
-        profits.to_csv(os.path.join(output_path, "profit.csv"), index=False)
-
-        # if we are not at end of days
-        if days_left > 1:
-            # set current day to current_day plus 1 day
-            current_day = list_dates[current_index + 24]
+    executor = get_ri_executor()
+    futures = {
+        executor.submit(
+            _simulate_stacked_day,
+            day,
+            drl_output,
+            tradepath,
+            vwappath,
+            discount_rate,
+            bucket_size,
+            c_rate,
+            roundtrip_eff,
+            max_cycles,
+            min_trades,
+        ): day.replace(hour=0, minute=0, second=0, microsecond=0)
+        for day in days
+    }
+    for future in as_completed(futures):
+        per_day[futures[future]] = future.result()
+        _write_profits(profitpath, per_day)
+        logger.info(f"Finished {futures[future].date()} ({len(per_day)} days in profit.csv)")

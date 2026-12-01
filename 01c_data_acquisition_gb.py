@@ -59,7 +59,14 @@ password_for_url = f":{PASSWORD}" if PASSWORD else ""
 
 start = START
 end = END
-years = list(range(start.year, end.year))
+# calendar years touched by [start - 1 day, end); the day before start feeds the
+# price forecast. range(start.year, end.year) is empty when both fall in one year.
+years = list(
+    range(
+        (start - pd.Timedelta(days=1)).year,
+        (end - pd.Timedelta(nanoseconds=1)).year + 1,
+    )
+)
 
 thesis_db_hook = ThesisDBHook(username=POSTGRES_USERNAME, hostname=POSTGRES_DB_HOST)
 database = create_engine(

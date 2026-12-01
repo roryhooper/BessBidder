@@ -1,5 +1,3 @@
-import concurrent.futures
-
 import numpy as np
 import pandas as pd
 import torch as th
@@ -23,8 +21,11 @@ from src.shared.config import (
     INTRADAY_PRODUCTS_PER_HOUR,
     MAX_CYCLES_PER_DAY,
     MIN_TRADES,
+    REWARD_SCALE,
+    RI_REWARD_START_STEPS,
     RTE,
 )
+from src.shared.parallel import get_ri_executor
 
 
 class CustomPPO(PPO):
@@ -157,6 +158,10 @@ class CustomPPO(PPO):
         complete_periods = self._derive_period_lenghts_from_episode_starts_array(
             rollout_buffer.episode_starts.flatten()
         )
+        # Pass 1: submit the rolling intrinsic simulation of every complete episode at
+        # once; the episodes are independent, so they run in parallel worker processes
+        # (src/shared/parallel.py). Pass 2 collects them and applies the rewards.
+        pending = {}
         for row_start, num_rows in complete_periods.items():
             period_timestamps = pd.to_datetime(
                 timestamp_buffer[row_start : row_start + num_rows], utc=True
@@ -166,7 +171,7 @@ class CustomPPO(PPO):
                 continue
 
             if (
-                self.num_timesteps >= 200_000
+                self.num_timesteps >= RI_REWARD_START_STEPS
             ):  # in case you want to first train only on DA for 240_000 -> set num_timesteps to 240_000)
                 period_clearing_prices = clearing_price_buffer[
                     row_start : row_start + num_rows
@@ -177,56 +182,41 @@ class CustomPPO(PPO):
                     clearing_prices=period_clearing_prices,
                     intraday_product_type=self.intraday_product_type,
                 )
-
-                if self.intraday_product_type == "H":
-                    (
-                        rolling_intrinsic_results_stacked,
-                        rolling_intrinsic_results_non_stacked,
-                    ) = self.run_simulations_hourly_products_in_parallel(
-                        period_timestamps, da_trades
-                    )
-                elif self.intraday_product_type == "QH":
-                    (
-                        rolling_intrinsic_results_stacked
-                        # rolling_intrinsic_results_non_stacked,
-                    ) = self.run_simulations_quarterhourly_products_in_parallel(
-                        period_timestamps, da_trades
-                    )
-                else:
-                    raise ValueError(
-                        "Unsupported intraday product type %s. Only QH or H supported"
-                        % self.intraday_product_type
-                    )
-
-                # TODO: Change this scaling it is way too confusing and I need hourly mapping of RI profit
-
-                da_profit = da_trades.profit.sum()
-                da_reward_sum = (
-                    rollout_buffer.rewards[row_start : row_start + num_rows]
-                    .flatten()
-                    .sum()
+                pending[row_start] = (
+                    num_rows,
+                    da_trades,
+                    self._submit_rolling_intrinsic(period_timestamps, da_trades),
                 )
 
-                ri_stacked_profit = rolling_intrinsic_results_stacked[
-                    "total_profit"
-                ].sum()
+        for row_start, (num_rows, da_trades, futures) in pending.items():
+            # QH: [stacked]; H: [stacked, non_stacked] (non-stacked result unused)
+            rolling_intrinsic_results_stacked = futures[0].result()
 
-                ri_reward_per_scaled = ri_stacked_profit / (85) / num_rows
+            # TODO: Change this scaling it is way too confusing and I need hourly mapping of RI profit
 
-                # just scale by average reward made in IDM in naive case
-                rolling_intrinsic_rewards = np.repeat(ri_reward_per_scaled, num_rows)
+            da_profit = da_trades.profit.sum()
+            da_reward_sum = (
+                rollout_buffer.rewards[row_start : row_start + num_rows]
+                .flatten()
+                .sum()
+            )
 
-                da_rewards = rollout_buffer.rewards[
-                    row_start : row_start + num_rows
-                ].flatten()
+            ri_stacked_profit = rolling_intrinsic_results_stacked["total_profit"].sum()
 
-                combined_rewards = (
-                    self.lambda_val * da_rewards
-                    + (1 - self.lambda_val) * rolling_intrinsic_rewards
-                )
-                rollout_buffer.rewards[row_start : row_start + num_rows] = (
-                    combined_rewards.reshape(-1, 1)
-                )
+            ri_reward_per_scaled = ri_stacked_profit / REWARD_SCALE / num_rows
+
+            # scale by average daily intraday profit in the naive case (config.REWARD_SCALE)
+            rolling_intrinsic_rewards = np.repeat(ri_reward_per_scaled, num_rows)
+
+            da_rewards = rollout_buffer.rewards[row_start : row_start + num_rows].flatten()
+
+            combined_rewards = (
+                self.lambda_val * da_rewards
+                + (1 - self.lambda_val) * rolling_intrinsic_rewards
+            )
+            rollout_buffer.rewards[row_start : row_start + num_rows] = (
+                combined_rewards.reshape(-1, 1)
+            )
 
         rollout_buffer.compute_returns_and_advantage(last_values=values, dones=dones)
 
@@ -236,82 +226,46 @@ class CustomPPO(PPO):
 
         return True
 
-    @staticmethod
-    def run_simulations_quarterhourly_products_in_parallel(
-        period_timestamps, da_trades
-    ):
-        with concurrent.futures.ThreadPoolExecutor() as executor:
-            future_stacked = executor.submit(
-                simulate_period_quarterhourly_products,
-                start_day=period_timestamps[0],
-                end_day=period_timestamps[0] + pd.Timedelta(days=1),
-                threshold=0,
-                threshold_abs_min=0,
-                discount_rate=0,
-                bucket_size=BUCKET_SIZE,
-                c_rate=C_RATE,
-                roundtrip_eff=RTE,
-                max_cycles=MAX_CYCLES_PER_DAY,
-                min_trades=MIN_TRADES,
-                day_ahead_trades_drl=da_trades,
-            )
+    def _submit_rolling_intrinsic(self, period_timestamps, da_trades) -> list:
+        """Submit the rolling intrinsic run(s) for one episode (one delivery day).
 
-            # future_non_stacked = executor.submit(
-            #    simulate_period_quarterhourly_products,
-            #   start_day=period_timestamps[0],
-            #   end_day=period_timestamps[0] + pd.Timedelta(days=1),
-            #    threshold=0,
-            #   threshold_abs_min=0,
-            #    discount_rate=0,
-            #    bucket_size=BUCKET_SIZE,
-            #    c_rate=C_RATE,
-            #    roundtrip_eff=RTE,
-            #    max_cycles=MAX_CYCLES_PER_DAY,
-            #    min_trades=MIN_TRADES,
-            # )
-
-            rolling_intrinsic_results_stacked = future_stacked.result()
-            # rolling_intrinsic_results_non_stacked = future_non_stacked.result()
-        # rolling_intrinsic_results_stacked = future_stacked.copy()
-
-        return rolling_intrinsic_results_stacked
-
-    @staticmethod
-    def run_simulations_hourly_products_in_parallel(period_timestamps, da_trades):
-        with concurrent.futures.ThreadPoolExecutor() as executor:
-            future_stacked = executor.submit(
-                simulate_period_hourly_products,
-                start_day=period_timestamps[0],
-                end_day=period_timestamps[0] + pd.Timedelta(days=1),
-                threshold=0,
-                threshold_abs_min=0,
-                discount_rate=0,
-                bucket_size=BUCKET_SIZE,
-                c_rate=C_RATE,
-                roundtrip_eff=RTE,
-                max_cycles=MAX_CYCLES_PER_DAY,
-                min_trades=MIN_TRADES,
-                day_ahead_trades_drl=da_trades,
-            )
-
-            future_non_stacked = executor.submit(
-                simulate_period_hourly_products,
-                start_day=period_timestamps[0],
-                end_day=period_timestamps[0] + pd.Timedelta(days=1),
-                threshold=0,
-                threshold_abs_min=0,
-                discount_rate=0,
-                bucket_size=BUCKET_SIZE,
-                c_rate=C_RATE,
-                roundtrip_eff=RTE,
-                max_cycles=MAX_CYCLES_PER_DAY,
-                min_trades=MIN_TRADES,
-            )
-
-            rolling_intrinsic_results_stacked = future_stacked.result()
-            rolling_intrinsic_results_non_stacked = future_non_stacked.result()
-
-        return rolling_intrinsic_results_stacked, rolling_intrinsic_results_non_stacked
+        Returns futures: [stacked] for QH, [stacked, non_stacked] for H, as the
+        previous run_simulations_*_in_parallel methods returned.
+        """
+        executor = get_ri_executor()
+        common = dict(
+            start_day=period_timestamps[0],
+            end_day=period_timestamps[0] + pd.Timedelta(days=1),
+            threshold=0,
+            threshold_abs_min=0,
+            discount_rate=0,
+            bucket_size=BUCKET_SIZE,
+            c_rate=C_RATE,
+            roundtrip_eff=RTE,
+            max_cycles=MAX_CYCLES_PER_DAY,
+            min_trades=MIN_TRADES,
+        )
+        if self.intraday_product_type == "QH":
+            return [
+                executor.submit(
+                    simulate_period_quarterhourly_products,
+                    day_ahead_trades_drl=da_trades,
+                    **common,
+                )
+            ]
+        if self.intraday_product_type == "H":
+            return [
+                executor.submit(
+                    simulate_period_hourly_products,
+                    day_ahead_trades_drl=da_trades,
+                    **common,
+                ),
+                executor.submit(simulate_period_hourly_products, **common),
+            ]
+        raise ValueError(
+            "Unsupported intraday product type %s. Only QH or H supported"
+            % self.intraday_product_type
+        )
 
     @staticmethod
     def _derive_period_lenghts_from_episode_starts_array(episode_starts: np.ndarray):

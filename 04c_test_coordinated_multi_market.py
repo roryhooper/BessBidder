@@ -12,9 +12,11 @@ from src.coordinated_multi_market.custom_ppo import CustomPPO
 from src.coordinated_multi_market.rolling_intrinsic.testing_rolling_intrinsic_qh_intelligent_stacking import (
     simulate_days_stacked_quarterhourly_products,
 )
+from src.shared.folder_versioning import selected_run_number
 from src.shared.config import (
     BUCKET_SIZE,
     C_RATE,
+    COORDINATED_MODEL_NAME_QH,
     LOGGING_PATH_COORDINATED,
     MAX_CYCLES_PER_YEAR,
     MIN_TRADES,
@@ -26,15 +28,20 @@ from src.shared.config import (
 from src.shared.evaluate_rl_model import evaluate_rl_model
 
 from src.coordinated_multi_market.learning_utils import (
+    agent_dates,
     prepare_input_data,
 )
 
 
+
 if __name__ == "__main__":
 
-    # Specify to be analysed model
-    model_number = "0"
-    model_checkpoint = "ppo_stacked_checkpoint_240000_steps"
+    # Model to evaluate: the latest training run and its final model, unless
+    # BESS_MODEL_RUN (run number) / BESS_MODEL_CHECKPOINT (e.g.
+    # ppo_stacked_checkpoint_240000_steps) say otherwise.
+    model_number = selected_run_number(MODEL_OUTPUT_PATH_COORDINATED)
+    model_checkpoint = os.getenv("BESS_MODEL_CHECKPOINT", COORDINATED_MODEL_NAME_QH)
+    logger.info(f"Evaluating run {model_number}, model {model_checkpoint}")
 
     versioned_log_path = os.path.join(LOGGING_PATH_COORDINATED, model_number)
     versioned_model_path = os.path.join(MODEL_OUTPUT_PATH_COORDINATED, model_number)
@@ -55,7 +62,7 @@ if __name__ == "__main__":
         (df_spot_test.index.date != pd.Timestamp("2020-12-31").date())
     ]
 
-    input_data_test = prepare_input_data(df_spot_test, versioned_scaler_path)
+    input_data_test = prepare_input_data(df_spot_test, versioned_scaler_path, fit_scaler=False)
 
     model = CustomPPO.load(
         path=os.path.join(versioned_model_path, model_checkpoint + ".zip")
@@ -103,7 +110,7 @@ if __name__ == "__main__":
     )
 
     simulate_days_stacked_quarterhourly_products(
-        list_dates=df_spot_test.index.tz_convert("Europe/Berlin").tolist(),
+        list_dates=agent_dates(df_spot_test, input_data_test),
         da_bids_path=os.path.join(versioned_log_path, TEST_CSV_NAME),
         output_path=ri_qh_output_path,
         discount_rate=0,
@@ -133,8 +140,15 @@ if __name__ == "__main__":
 
     print("Test: ", mean_test_profit)
 
+    # BESS_SKIP_TRAIN_EVAL=1: stop after the test days. The training-day evaluation
+    # below only feeds the train-vs-test (overfitting) check and needs the intraday
+    # trades of the whole training period in the database.
+    if os.getenv("BESS_SKIP_TRAIN_EVAL"):
+        logger.info("BESS_SKIP_TRAIN_EVAL set: skipping the training-day evaluation")
+        raise SystemExit(0)
+
     # Evaluate train Set
-    input_data_train = prepare_input_data(df_spot_train, versioned_scaler_path)
+    input_data_train = prepare_input_data(df_spot_train, versioned_scaler_path, fit_scaler=False)
 
     versioned_log_path = os.path.join(versioned_log_path, "train")
     Path(versioned_log_path).mkdir(parents=True, exist_ok=True)
@@ -181,7 +195,7 @@ if __name__ == "__main__":
     )
 
     simulate_days_stacked_quarterhourly_products(
-        list_dates=df_spot_train.index.tz_convert("Europe/Berlin").tolist(),
+        list_dates=agent_dates(df_spot_train, input_data_train),
         da_bids_path=os.path.join(versioned_log_path, TEST_CSV_NAME),
         output_path=ri_qh_output_path,
         discount_rate=0,
