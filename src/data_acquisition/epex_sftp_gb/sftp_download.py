@@ -3,8 +3,9 @@ Download EPEX SPOT Great Britain files from the EPEX market-data sFTP server.
 
 The data is licensed: files are cached under data/ (gitignored) and must never be committed.
 
-Server constraints (see EPEX_GB_RETRIEVAL.md):
-- Credentials come from .env (EPEX_USER, EPEX_PW).
+Server constraints:
+- Credentials EPEX_USER and EPEX_PW come from .env, or from the file named by
+  EPEX_CREDENTIALS_FILE in .env (to keep them outside the repository).
 - paramiko>=2.9 is required (rsa-sha2-512/256 host keys only).
 - The server drops a session after 300 s, so every file gets a fresh connection, is written
   to a ``.part`` file in windows that finish well within that limit, and is only renamed
@@ -21,6 +22,8 @@ import paramiko
 from dotenv import load_dotenv
 
 load_dotenv()
+if os.getenv("EPEX_CREDENTIALS_FILE"):
+    load_dotenv(os.path.expanduser(os.environ["EPEX_CREDENTIALS_FILE"]))
 
 SFTP_HOST = "sftp.marketdata.epexspot.com"
 SFTP_PORT = 22
@@ -28,7 +31,9 @@ SFTP_USERNAME = os.getenv("EPEX_USER")
 SFTP_PASSWORD = os.getenv("EPEX_PW")
 
 GB_ROOT = PurePosixPath("/great-britain")
-DA_HOURLY_PATH = GB_ROOT / "Day-Ahead Auction" / "Hourly" / "Historical" / "Prices_Volumes"
+DA_HOURLY_PATH = (
+    GB_ROOT / "Day-Ahead Auction" / "Hourly" / "Historical" / "Prices_Volumes"
+)
 DA_HALF_HOURLY_PATH = (
     GB_ROOT / "Day-Ahead Auction" / "Half-hourly" / "Historical" / "Prices_Volumes"
 )
@@ -51,7 +56,9 @@ RESUME_WINDOW = 128 << 20
 def sftp_connect() -> tuple[paramiko.SSHClient, paramiko.SFTPClient]:
     """Open a fresh SSH/SFTP session. The caller must close both."""
     if not SFTP_USERNAME or not SFTP_PASSWORD:
-        raise RuntimeError("EPEX_USER and EPEX_PW must be set in .env")
+        raise RuntimeError(
+            "EPEX_USER and EPEX_PW must be set in .env or EPEX_CREDENTIALS_FILE"
+        )
     ssh = paramiko.SSHClient()
     ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
     ssh.connect(
@@ -182,7 +189,9 @@ if __name__ == "__main__":
     import sys
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
-    first, last = (int(sys.argv[1]), int(sys.argv[2])) if len(sys.argv) == 3 else (2020, 2023)
+    first, last = (
+        (int(sys.argv[1]), int(sys.argv[2])) if len(sys.argv) == 3 else (2020, 2023)
+    )
     years = list(range(first, last + 1))
     download_day_ahead_prices(years)
     download_intraday_transactions(years)

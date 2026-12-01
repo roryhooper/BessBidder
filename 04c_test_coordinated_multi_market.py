@@ -7,7 +7,7 @@ from stable_baselines3.common.vec_env import DummyVecEnv
 from src.coordinated_multi_market.learning_utils import load_input_data
 
 from src.coordinated_multi_market.basic_battery_dam_env import BasicBatteryDAM
-from src.coordinated_multi_market.custom_ppo import CustomPPO
+from src.coordinated_multi_market.custom_ppo import CustomPPO, EVAL_CUSTOM_OBJECTS
 
 from src.coordinated_multi_market.rolling_intrinsic.testing_rolling_intrinsic_qh_intelligent_stacking import (
     simulate_days_stacked_quarterhourly_products,
@@ -46,6 +46,8 @@ if __name__ == "__main__":
     versioned_log_path = os.path.join(LOGGING_PATH_COORDINATED, model_number)
     versioned_model_path = os.path.join(MODEL_OUTPUT_PATH_COORDINATED, model_number)
     versioned_scaler_path = os.path.join(SCALER_OUTPUT_PATH_COORDINATED, model_number)
+    # 04b creates it during training; it is missing when only the model was copied.
+    Path(versioned_log_path).mkdir(parents=True, exist_ok=True)
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     logger.info("Using device: %s" % device)
@@ -65,7 +67,8 @@ if __name__ == "__main__":
     input_data_test = prepare_input_data(df_spot_test, versioned_scaler_path, fit_scaler=False)
 
     model = CustomPPO.load(
-        path=os.path.join(versioned_model_path, model_checkpoint + ".zip")
+        path=os.path.join(versioned_model_path, model_checkpoint + ".zip"),
+        custom_objects=EVAL_CUSTOM_OBJECTS,
     )
 
     for key, value in input_data_test.items():

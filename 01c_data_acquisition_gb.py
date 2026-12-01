@@ -3,14 +3,14 @@ Data acquisition and ETL script for Great Britain (MARKET = "GB" in src/shared/c
 
 GB counterpart of 01b_data_acquisition.py. This script:
 - Downloads EPEX SPOT GB day-ahead auction prices (hourly and half-hourly auctions) and
-  intraday continuous trades from the EPEX market-data sFTP (see EPEX_GB_RETRIEVAL.md)
-  and writes them to PostgreSQL.
+  intraday continuous trades from the EPEX market-data sFTP and writes them to PostgreSQL.
 - Derives the ID-Full prices (VWAP of all continuous trades per delivery period).
 - Fetches GB day-ahead demand, wind and solar forecasts from Elexon BMRS.
 - Builds the hourly CSV used by the models (same layout as 01b's output).
 
 Requires:
-- EPEX_USER / EPEX_PW and PostgreSQL connection details in .env.
+- EPEX_USER / EPEX_PW (in .env or the file named by EPEX_CREDENTIALS_FILE) and
+  PostgreSQL connection details in .env.
 - The database time zone set to Europe/Berlin (the intraday queries use Berlin local time).
 """
 

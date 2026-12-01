@@ -18,7 +18,7 @@ MIN_TRADES = 10
 # ----------------------------------------------
 # MARKET CONFIGURATION
 # "DE": original study (ENTSO-E prices/forecasts, EPEX DE intraday trades).
-# "GB": EPEX SPOT Great Britain prices and intraday trades (see EPEX_GB_RETRIEVAL.md),
+# "GB": EPEX SPOT Great Britain prices and intraday trades,
 #       Elexon BMRS day-ahead demand, wind and solar forecasts.
 # BESS_MARKET, BESS_START and BESS_END (YYYY-MM-DD, Europe/Berlin, END exclusive)
 # override the defaults below without editing this file (used by slurm/run.sbatch).

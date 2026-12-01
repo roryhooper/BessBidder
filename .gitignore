@@ -182,4 +182,4 @@ runs/
 CLAUDE.md
 *.sh
 *.sbatch
-EPEX_GB_RETRIEVAL.md
+/docs

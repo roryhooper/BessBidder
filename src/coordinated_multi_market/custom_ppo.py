@@ -27,6 +27,16 @@ from src.shared.config import (
 )
 from src.shared.parallel import get_ri_executor
 
+# Pass as CustomPPO.load(..., custom_objects=EVAL_CUSTOM_OBJECTS) when evaluating.
+# SB3 cloudpickles the learning-rate and clip-range schedules with their bytecode,
+# which is specific to the Python version that saved the model: a model trained
+# under 3.12 segfaults when loaded under 3.14. Evaluation never uses them.
+EVAL_CUSTOM_OBJECTS = {
+    "learning_rate": 0.0,
+    "lr_schedule": lambda _: 0.0,
+    "clip_range": lambda _: 0.0,
+}
+
 
 class CustomPPO(PPO):
     def __init__(self, *args, intraday_product_type: str = None, **kwargs):
@@ -188,6 +198,7 @@ class CustomPPO(PPO):
                     self._submit_rolling_intrinsic(period_timestamps, da_trades),
                 )
 
+        da_profits, ri_profits = [], []
         for row_start, (num_rows, da_trades, futures) in pending.items():
             # QH: [stacked]; H: [stacked, non_stacked] (non-stacked result unused)
             rolling_intrinsic_results_stacked = futures[0].result()
@@ -202,6 +213,8 @@ class CustomPPO(PPO):
             )
 
             ri_stacked_profit = rolling_intrinsic_results_stacked["total_profit"].sum()
+            da_profits.append(da_profit)
+            ri_profits.append(ri_stacked_profit)
 
             ri_reward_per_scaled = ri_stacked_profit / REWARD_SCALE / num_rows
 
@@ -216,6 +229,17 @@ class CustomPPO(PPO):
             )
             rollout_buffer.rewards[row_start : row_start + num_rows] = (
                 combined_rewards.reshape(-1, 1)
+            )
+
+        if da_profits:
+            # Learning curve in currency per episode (delivery day), on training days.
+            # rollout/ep_rew_mean only shows the day-ahead reward, because the
+            # intraday reward is blended into the buffer after it is logged. The
+            # intraday profit is the rolling intrinsic gain on top of the DA position.
+            self.logger.record("rollout/da_profit_mean", np.mean(da_profits))
+            self.logger.record("rollout/idc_profit_mean", np.mean(ri_profits))
+            self.logger.record(
+                "rollout/total_profit_mean", np.mean(da_profits) + np.mean(ri_profits)
             )
 
         rollout_buffer.compute_returns_and_advantage(last_values=values, dones=dones)

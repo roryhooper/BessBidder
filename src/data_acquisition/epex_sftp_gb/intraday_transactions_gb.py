@@ -6,7 +6,7 @@ delivery period and execution minute with the volume-weighted price, volume and 
 count, so the rolling intrinsic strategies can query it unchanged. GB trades half-hour
 products, so only ``GB_Half_Hour_Power`` is loaded (other contracts overlap in time).
 
-Format handling (see EPEX_GB_RETRIEVAL.md):
+Format handling (earlier years ship as .xls files in other layouts and are not supported):
 - 2020: daily .csv, "Quantity (MW)" -> converted to MWh with the contract length.
 - 2021-2022: both a .csv and a .csv.zip per day -> only the .csv.zip is read.
 - 2023+: daily .csv.zip (nested zip), volume already in MWh.
@@ -16,6 +16,9 @@ Format handling (see EPEX_GB_RETRIEVAL.md):
 
 Also derives the ID-Full price (VWAP of all continuous trades of a delivery period) for
 half-hour products (``id_full_qh``) and hourly products (``id_full_h``).
+
+Check values for 2020: 1,743,044 half-hour trades; 17,557 of 17,568 half-hours traded;
+mean half-hour VWAP 33.8 GBP/MWh.
 """
 
 import io

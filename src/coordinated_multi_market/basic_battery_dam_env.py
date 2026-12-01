@@ -14,6 +14,7 @@ from src.shared.config import (
     REWARD_SCALE,
     TEST_CSV_NAME,
     TRAIN_CSV_NAME,
+    WIND_OFFSHORE_FORECAST,
     WIND_ONSHORE_FORECAST,
 )
 
@@ -326,6 +327,9 @@ class BasicBatteryDAM(gym.Env):
         self._wind_onshore_forecast = self._input_data[self._random_day][
             WIND_ONSHORE_FORECAST
         ]
+        self._wind_offshore_forecast = self._input_data[self._random_day][
+            WIND_OFFSHORE_FORECAST
+        ]
         self._load_forecast = self._input_data[self._random_day][
             LOAD_FORECAST
         ]
@@ -333,7 +337,7 @@ class BasicBatteryDAM(gym.Env):
         self._residual_load_forecast = (
             self._load_forecast
             - self._wind_onshore_forecast
-            - self._pv_forecast
+            - self._wind_offshore_forecast
             - self._pv_forecast
         )
 
