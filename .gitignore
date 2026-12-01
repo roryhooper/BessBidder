@@ -169,5 +169,17 @@ data/*
 output/*
 !output/figures/
 !output/figures/.gitkeep
+# generated figures are derived from licensed EPEX data
+output/figures/*.png
+output/figures/*.pdf
 
 # End of https://www.gitignore.io/api/macos,linux,django,python,pycharm
+# Slurm job logs and per-run outputs (may contain licensed market data)
+slurm/logs/*
+!slurm/logs/.gitkeep
+runs/
+*.pdf
+CLAUDE.md
+*.sh
+*.sbatch
+/docs

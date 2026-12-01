@@ -8,8 +8,12 @@ Includes:
 - Helpers for State-of-Charge (SoC) statistics and alignment
 """
 
+import shutil
+
 import matplotlib.pyplot as plt
 import pandas as pd
+
+from src.shared.config import DISPLAY_TIMEZONE, INTRADAY_PRODUCT_MINUTES
 
 # Custom color palette
 colors = {
@@ -42,6 +46,9 @@ def set_acm_plot_style():
             "pgf.rcfonts": False,
         }
     )
+    # LaTeX rendering needs a TeX installation; fall back to matplotlib's own text
+    if shutil.which("latex") is None:
+        plt.rcParams.update({"text.usetex": False, "font.family": "serif"})
 
 
 def add_soc_statistics(df):
@@ -67,25 +74,38 @@ def add_soc_statistics(df):
     return df
 
 
-def align_to_date(df, target_date):
+def align_to_date(df, target_date, tz=DISPLAY_TIMEZONE):
     """
     Reindex a DataFrame to a specific target date while preserving time-of-day. USed for aligning daily data across 24 hours.
 
     Args:
         df (pd.DataFrame): DataFrame with a DateTimeIndex.
         target_date (str): Target date in "YYYY-MM-DD" format.
+        tz (str): Time zone whose local time-of-day is kept (tz-aware input only).
 
     Returns:
         pd.DataFrame: DataFrame reindexed to the target_date, with the original
         time-of-day preserved. If fewer than 24 timestamps are present, the result
         is padded to 24 hourly values.
     """
-    times = df.index.strftime("%H:%M:%S")
-    new_index = pd.to_datetime(target_date + " " + times)
-    df = df.set_index(new_index)
+    if df.index.tz is not None:
+        # Keep the simulation day contiguous in the display time zone: a
+        # Europe/Berlin day is 23:00-23:00 in UK time, so it starts on the evening
+        # before target_date instead of wrapping its first hour past midnight.
+        local = df.index.tz_convert(tz).tz_localize(None)
+        start = pd.Timestamp(target_date) + (local[0] - local[0].normalize())
+        if start.hour >= 12:
+            start -= pd.Timedelta(days=1)
+        new_index = start + (df.index - df.index[0])
+        df = df.set_index(new_index)
+        times = new_index
+    else:
+        times = df.index.strftime("%H:%M:%S")
+        new_index = pd.to_datetime(target_date + " " + times)
+        df = df.set_index(new_index)
 
     if len(times) < 24:
-        new_index = pd.date_range(start=new_index.min(), periods=24, freq="H")
+        new_index = pd.date_range(start=new_index.min(), periods=24, freq="h")
         df = df.reindex(new_index)
 
     return df
@@ -99,7 +119,7 @@ def derive_soc_from_trades(
     This function processes a DataFrame of trades to summarise the net position,
     volume, and price-weighted average (VWAP) for each product over a specified
     time period. It calculates the SoC based on the net charge and discharge
-    volumes, and returns a DataFrame indexed by 15-minute intervals.
+    volumes, and returns a DataFrame indexed by intraday product intervals.
 
     Args:
         trade_df (pd.DataFrame): DataFrame containing trade data with columns:
@@ -112,7 +132,7 @@ def derive_soc_from_trades(
         end_of_day (int): End of the day in seconds since epoch.
 
     Returns:
-        pd.DataFrame: DataFrame indexed by 15-minute intervals with columns:
+        pd.DataFrame: DataFrame indexed by intraday product intervals with columns:
             - "sell_volume": total volume of sell trades
             - "buy_volume": total volume of buy trades
             - "net_position": net position (buy - sell)
@@ -176,10 +196,11 @@ def derive_soc_from_trades(
     )
     end_of_day = pd.to_datetime(end_of_day, unit="s", utc=True).tz_convert(
         "Europe/Berlin"
-    ) + pd.Timedelta(minutes=15)
+    ) + pd.Timedelta(minutes=INTRADAY_PRODUCT_MINUTES)
 
     per_product_data_df = per_product_data_df.reindex(
-        pd.date_range(start_of_day, end_of_day, freq="15min"), fill_value=0.0
+        pd.date_range(start_of_day, end_of_day, freq=f"{INTRADAY_PRODUCT_MINUTES}min"),
+        fill_value=0.0,
     )
     per_product_data_df["soc"] = (
         per_product_data_df["net_charge"] + (-1) * per_product_data_df["net_discharge"]

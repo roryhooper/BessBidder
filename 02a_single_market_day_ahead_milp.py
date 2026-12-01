@@ -27,6 +27,8 @@ from src.shared.config import (
     OUTPUT_DIR_DA,
     FILENAME_DA,
     DATA_PATH_DA,
+    DA_PRICE,
+    DA_PRICE_FORECAST,
 )
 
 load_dotenv()
@@ -46,22 +48,23 @@ START_END_SOC = 0.0
 
 def load_data():
     """
-    Load EXAA and EPEX Spot day-ahead auction prices from CSV.
+    Load day-ahead price forecast and realised auction prices from CSV.
 
     Returns:
         dict: Dictionary with keys:
-            - "da_prices_forecast": EXAA 15-minute prices (forecast)
-            - "da_prices": EPEX Spot 60-minute prices (realised)
+            - "da_prices_forecast": price known before gate closure
+              (DE: EXAA 15-minute prices, GB: previous day's hourly auction price)
+            - "da_prices": realised day-ahead auction prices (60 min)
     """
     data_path = DATA_PATH_DA
     da_auction_prices = pd.read_csv(data_path, index_col=0, parse_dates=True)[
-        ["epex_spot_60min_de_lu_eur_per_mwh", "exaa_15min_de_lu_eur_per_mwh"]
+        [DA_PRICE, DA_PRICE_FORECAST]
     ]
     da_auction_prices.index = da_auction_prices.index.tz_convert("Europe/Berlin")
 
     return {
-        "da_prices_forecast": da_auction_prices["exaa_15min_de_lu_eur_per_mwh"],
-        "da_prices": da_auction_prices["epex_spot_60min_de_lu_eur_per_mwh"],
+        "da_prices_forecast": da_auction_prices[DA_PRICE_FORECAST],
+        "da_prices": da_auction_prices[DA_PRICE],
     }
 
 

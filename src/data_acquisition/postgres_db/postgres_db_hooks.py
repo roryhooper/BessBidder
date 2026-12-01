@@ -7,13 +7,14 @@ import psycopg2
 from dotenv import load_dotenv
 from loguru import logger
 from psycopg2.extensions import connection
+from psycopg2.extras import execute_values
 from sqlalchemy import create_engine
 from sqlalchemy.engine import Connection
 
 load_dotenv()
 
 POSTGRES_URL = Template("postgres://${username}@${hostname}/${db_name}")
-SQL_ALCHEMY_URL = Template("postgresql://${username}@${hostname}/${db_name}")
+SQL_ALCHEMY_URL = Template("postgresql+psycopg2://${username}@${hostname}/${db_name}")
 AFRR_CAPACITY_PRICES_TABLE_NAME = "afrr_capacity_prices"
 ENTSOE_FORECASTS_TABLE_NAME = "entsoe_forecasts"
 ENTSOE_PRICES_TABLE_NAME = "entsoe_prices"
@@ -201,6 +202,44 @@ class ThesisDBHook:
         )
         self._close_connection()
 
+    def upload_time_series(self, df: pd.DataFrame, table_name: str) -> None:
+        """Upsert a time-indexed DataFrame into ``table_name`` (one REAL column per
+        DataFrame column, keyed by a unique ``time`` column).
+
+        The table and any missing columns are created on the fly. Existing rows are
+        updated, so re-running an upload never duplicates data.
+        """
+        columns = list(df.columns)
+        self._create_table(
+            table_name=table_name,
+            columns="time TIMESTAMPTZ UNIQUE," + ",".join(f"{c} REAL" for c in columns),
+        )
+        cursor = self.postgres_connection.cursor()
+        for column in columns:
+            cursor.execute(
+                f"ALTER TABLE {table_name} ADD COLUMN IF NOT EXISTS {column} REAL;"
+            )
+        rows = [
+            (timestamp.to_pydatetime(), *[None if pd.isna(v) else float(v) for v in values])
+            for timestamp, values in zip(df.index, df.itertuples(index=False))
+        ]
+        execute_values(
+            cursor,
+            f"""
+            INSERT INTO {table_name} (time, {", ".join(columns)}) VALUES %s
+            ON CONFLICT (time) DO UPDATE SET
+            {", ".join(f"{c} = COALESCE(EXCLUDED.{c}, {table_name}.{c})" for c in columns)};
+            """,
+            rows,
+            page_size=10000,
+        )
+        self.postgres_connection.commit()
+        cursor.close()
+        logger.info(
+            "{} rows of {} written to {}.", len(rows), ", ".join(columns), table_name
+        )
+        self._close_connection()
+
     def upload_entsoe_auction_prices(self, df: pd.DataFrame) -> None:
         self._create_entsoe_prices_table()
         for column in df.columns:
@@ -215,7 +254,11 @@ class ThesisDBHook:
         self._close_connection()
 
     def get_forecast(
-        self, ids: List[str], start: pd.Timestamp, end: pd.Timestamp
+        self,
+        ids: List[str],
+        start: pd.Timestamp,
+        end: pd.Timestamp,
+        table_name: str = ENTSOE_FORECASTS_TABLE_NAME,
     ) -> pd.DataFrame:
         cursor = self.postgres_connection.cursor()
         cursor.execute(
@@ -224,7 +267,7 @@ class ThesisDBHook:
                 time,
                 {",".join(ids)}
                 FROM
-                {ENTSOE_FORECASTS_TABLE_NAME}
+                {table_name}
                 WHERE
                 time BETWEEN '{start}' AND '{end}';
                 """
@@ -281,7 +324,11 @@ class ThesisDBHook:
         return df
 
     def get_auction_prices(
-        self, id: str, start: pd.Timestamp, end: pd.Timestamp
+        self,
+        id: str,
+        start: pd.Timestamp,
+        end: pd.Timestamp,
+        table_name: str = ENTSOE_PRICES_TABLE_NAME,
     ) -> pd.DataFrame:
         cursor = self.postgres_connection.cursor()
         cursor.execute(
@@ -290,7 +337,7 @@ class ThesisDBHook:
                 time,
                 {id}
                 FROM
-                {ENTSOE_PRICES_TABLE_NAME}
+                {table_name}
                 WHERE
                 time BETWEEN '{start}' AND '{end}';
                 """

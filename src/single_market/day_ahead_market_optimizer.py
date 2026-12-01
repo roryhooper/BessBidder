@@ -4,6 +4,8 @@ import pyomo.environ as pyo
 from loguru import logger
 from pyomo.opt import SolverFactory
 
+from src.shared.config import DA_PRICE
+
 
 class DayAheadMarketOptimizationModel:
     def __init__(
@@ -224,10 +226,10 @@ class DayAheadMarketOptimizationModel:
                 + np.array(self.spot_sell_values),
                 "volume_charge": np.array(self.charge_values),
                 "volume_discharge": np.array(self.discharge_values),
-                "epex_spot_60min_de_lu_eur_per_mwh_f": self.da_prices_forecast.round(
+                DA_PRICE + "_f": self.da_prices_forecast.round(
                     2
                 ).flatten(),
-                "epex_spot_60min_de_lu_eur_per_mwh": self.da_prices.flatten(),
+                DA_PRICE: self.da_prices.flatten(),
                 "soc": np.array(self.soc_values),
             }
         )
@@ -237,23 +239,23 @@ class DayAheadMarketOptimizationModel:
         results["buy_indicator"] = results["volume_buy_bid"] != 0.0
         results["sell_indicator"] = results["volume_sell_bid"] != 0.0
 
-        # charge_got_hit_indicator = results.epex_spot_60min_de_lu_eur_per_mwh_f >= results.epex_spot_60min_de_lu_eur_per_mwh
+        # charge_got_hit_indicator = results.epex_spot_60min_de_lu_eur_per_mwh_f >= results[DA_PRICE]
         # charge_got_hit_indicator = charge_got_hit_indicator.astype(int)
 
         results["charge_costs"] = (
             (-1)
             * results.volume_buy_bid
-            * results.epex_spot_60min_de_lu_eur_per_mwh
+            * results[DA_PRICE]
             * 1
             / self.efficiency
         )
 
-        # discharge_got_hit_indicator = results.epex_spot_60min_de_lu_eur_per_mwh_f <= results.epex_spot_60min_de_lu_eur_per_mwh
+        # discharge_got_hit_indicator = results.epex_spot_60min_de_lu_eur_per_mwh_f <= results[DA_PRICE]
         # discharge_got_hit_indicator = discharge_got_hit_indicator.astype(int)
 
         results["discharge_revenues"] = (
             results.volume_sell_bid
-            * results.epex_spot_60min_de_lu_eur_per_mwh
+            * results[DA_PRICE]
             * self.efficiency
         )
 

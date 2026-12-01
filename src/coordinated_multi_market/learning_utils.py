@@ -8,7 +8,15 @@ from sklearn.preprocessing import MinMaxScaler
 from src.shared.config import (
     START,
     END,
+    TEST_START,
     DATA_PATH,
+    COORDINATED_TRAIN_DATA_CSV,
+    DA_PRICE,
+    DA_PRICE_FORECAST,
+    LOAD_FORECAST,
+    PV_FORECAST,
+    WIND_OFFSHORE_FORECAST,
+    WIND_ONSHORE_FORECAST,
 )
 
 
@@ -17,9 +25,8 @@ def load_input_data(write_test=False) -> tuple[pd.DataFrame, pd.DataFrame]:
     train_start = START.tz_convert("Europe/Berlin").date().isoformat()
     train_end = END.tz_convert("Europe/Berlin").date().isoformat()
 
-    # path=f"df_spot_train_{train_start}_{train_end}_with_features_utc.csv"
-    # TODOD: USE dynamic as soon as epex 15 problem is solved
-    path = "df_spot_train_2019-01-01_2021-12-31_with_features_utc.csv"
+    # feature file written by 04a_transform_data_for_coordinated_multi_market.py
+    path = COORDINATED_TRAIN_DATA_CSV
 
     df_spot_train = pd.read_csv(
         os.path.join(
@@ -37,28 +44,32 @@ def load_input_data(write_test=False) -> tuple[pd.DataFrame, pd.DataFrame]:
         (df_spot_train.index > TRAIN_START) & (df_spot_train.index < TRAIN_END)
     ]
 
-    # Step 1: Identify unique days (year-week pairs)
-    df_spot_train["day"] = df_spot_train.index.to_period("d")  # Extract day information
+    if TEST_START is not None:
+        # chronological split: hold out TEST_START..END (see config.py)
+        df_spot_test = df_spot_train[df_spot_train.index >= TEST_START]
+        df_spot_train = df_spot_train[df_spot_train.index < TEST_START]
+    else:
+        # Step 1: Identify unique days (year-week pairs)
+        df_spot_train["day"] = df_spot_train.index.to_period("d")  # Extract day information
 
-    # Step 2: Randomly select a few days for the test set
-    rng = np.random.default_rng(seed=42)  # Create a random generator with a seed
-    test_days = rng.choice(df_spot_train["day"].unique(), size=5, replace=False)
+        # Step 2: Randomly select a few days for the test set
+        rng = np.random.default_rng(seed=42)  # Create a random generator with a seed
+        test_days = rng.choice(df_spot_train["day"].unique(), size=5, replace=False)
 
-    # Step 3: Split into train and test sets
-    df_spot_test = df_spot_train[df_spot_train["day"].isin(test_days)]
-    df_spot_train = df_spot_train[~df_spot_train["day"].isin(test_days)]
+        # Step 3: Split into train and test sets
+        df_spot_test = df_spot_train[df_spot_train["day"].isin(test_days)]
+        df_spot_train = df_spot_train[~df_spot_train["day"].isin(test_days)]
 
-    # Drop the 'week' column (optional)
-    df_spot_train = df_spot_train.drop(columns="day")
-    df_spot_test = df_spot_test.drop(columns="day")
+        # Drop the 'week' column (optional)
+        df_spot_train = df_spot_train.drop(columns="day")
+        df_spot_test = df_spot_test.drop(columns="day")
 
     if write_test == True:
         # store new df_spot_test
         df_spot_test.to_csv(
             os.path.join(
-                "data",
-                "simplified_data_jan_with_exaa_and_id_full",
-                "df_spot_test_2023-01-01_2023-12-31_with_features_utc.csv",
+                DATA_PATH,
+                COORDINATED_TRAIN_DATA_CSV.replace("df_spot_train", "df_spot_test"),
             ),
             date_format="%Y-%m-%dT%H:%M:%S%z",
         )
@@ -70,14 +81,20 @@ def load_input_data(write_test=False) -> tuple[pd.DataFrame, pd.DataFrame]:
 
 
 def prepare_input_data(
-    df: pd.DataFrame, versioned_scaler_path: str
+    df: pd.DataFrame, versioned_scaler_path: str, fit_scaler: bool = True
 ) -> dict[str, dict[str, np.array]]:
+    """Scale features and split into per-day inputs for BasicBatteryDAM.
+
+    fit_scaler=True (training, 04b) fits the MinMax scaler on df and saves it to
+    versioned_scaler_path. fit_scaler=False (evaluation, 04c) loads that saved scaler,
+    so test days are scaled with the training ranges, as the agent saw them.
+    """
     scalable_features = df[
         [
-            "load_forecast_d_minus_1_1000_total_de_lu_mw",
-            "pv_forecast_d_minus_1_1000_de_lu_mw",
-            "wind_offshore_forecast_d_minus_1_1000_de_lu_mw",
-            "wind_onshore_forecast_d_minus_1_1000_de_lu_mw",
+            LOAD_FORECAST,
+            PV_FORECAST,
+            WIND_OFFSHORE_FORECAST,
+            WIND_ONSHORE_FORECAST,
             "date_month",
             "day_of_week",
             "wind_forecast_daily_mean",
@@ -88,20 +105,24 @@ def prepare_input_data(
             "spread_id_full_da_qh_max",
         ]
     ].copy()
-    scaler = MinMaxScaler()
-    scaler.fit(scalable_features)
+    scaler_file = os.path.join(versioned_scaler_path, "scaler.pkl")
+    if fit_scaler:
+        scaler = MinMaxScaler()
+        scaler.fit(scalable_features)
+        joblib.dump(scaler, scaler_file)
+    else:
+        scaler = joblib.load(scaler_file)
     features_scaled = scaler.transform(scalable_features)
     df_scaled = pd.DataFrame(
         features_scaled, columns=scalable_features.columns, index=df.index
     )
-    joblib.dump(scaler, os.path.join(versioned_scaler_path, "scaler.pkl"))
     df = pd.concat(
         [
             df_scaled,
             df[
                 [
-                    "epex_spot_60min_de_lu_eur_per_mwh",
-                    "epex_spot_15min_de_lu_eur_per_mwh",
+                    DA_PRICE,
+                    DA_PRICE_FORECAST,
                 ]
             ],
         ],
@@ -113,12 +134,12 @@ def prepare_input_data(
     for day in days:
         if df.loc[day.isoformat()][
             [
-                "epex_spot_60min_de_lu_eur_per_mwh",
-                "epex_spot_15min_de_lu_eur_per_mwh",
-                "load_forecast_d_minus_1_1000_total_de_lu_mw",
-                "pv_forecast_d_minus_1_1000_de_lu_mw",
-                "wind_offshore_forecast_d_minus_1_1000_de_lu_mw",
-                "wind_onshore_forecast_d_minus_1_1000_de_lu_mw",
+                DA_PRICE,
+                DA_PRICE_FORECAST,
+                LOAD_FORECAST,
+                PV_FORECAST,
+                WIND_OFFSHORE_FORECAST,
+                WIND_ONSHORE_FORECAST,
                 "date_month",
                 "day_of_week",
                 "wind_forecast_daily_mean",
@@ -130,12 +151,12 @@ def prepare_input_data(
             ]
         ].isna().any().any() or df.loc[day.isoformat()][
             [
-                "epex_spot_60min_de_lu_eur_per_mwh",
-                "epex_spot_15min_de_lu_eur_per_mwh",
-                "load_forecast_d_minus_1_1000_total_de_lu_mw",
-                "pv_forecast_d_minus_1_1000_de_lu_mw",
-                "wind_offshore_forecast_d_minus_1_1000_de_lu_mw",
-                "wind_onshore_forecast_d_minus_1_1000_de_lu_mw",
+                DA_PRICE,
+                DA_PRICE_FORECAST,
+                LOAD_FORECAST,
+                PV_FORECAST,
+                WIND_OFFSHORE_FORECAST,
+                WIND_ONSHORE_FORECAST,
                 "date_month",
                 "day_of_week",
                 "wind_forecast_daily_mean",
@@ -155,37 +176,37 @@ def prepare_input_data(
             {
                 day.isoformat(): {
                     "price_forecast": np.array(
-                        df.loc[day.isoformat()]["epex_spot_15min_de_lu_eur_per_mwh"]
+                        df.loc[day.isoformat()][DA_PRICE_FORECAST]
                         .astype(np.float32)
                         .values
                     ),
                     "price_realized": np.array(
-                        df.loc[day.isoformat()]["epex_spot_60min_de_lu_eur_per_mwh"]
+                        df.loc[day.isoformat()][DA_PRICE]
                         .astype(np.float32)
                         .values
                     ),
-                    "pv_forecast_d_minus_1_1000_de_lu_mw": np.array(
-                        df.loc[day.isoformat()]["pv_forecast_d_minus_1_1000_de_lu_mw"]
+                    PV_FORECAST: np.array(
+                        df.loc[day.isoformat()][PV_FORECAST]
                         .astype(np.float32)
                         .values
                     ),
-                    "wind_onshore_forecast_d_minus_1_1000_de_lu_mw": np.array(
+                    WIND_ONSHORE_FORECAST: np.array(
                         df.loc[day.isoformat()][
-                            "wind_onshore_forecast_d_minus_1_1000_de_lu_mw"
+                            WIND_ONSHORE_FORECAST
                         ]
                         .astype(np.float32)
                         .values
                     ),
-                    "wind_offshore_forecast_d_minus_1_1000_de_lu_mw": np.array(
+                    WIND_OFFSHORE_FORECAST: np.array(
                         df.loc[day.isoformat()][
-                            "wind_offshore_forecast_d_minus_1_1000_de_lu_mw"
+                            WIND_OFFSHORE_FORECAST
                         ]
                         .astype(np.float32)
                         .values
                     ),
-                    "load_forecast_d_minus_1_1000_total_de_lu_mw": np.array(
+                    LOAD_FORECAST: np.array(
                         df.loc[day.isoformat()][
-                            "load_forecast_d_minus_1_1000_total_de_lu_mw"
+                            LOAD_FORECAST
                         ]
                         .astype(np.float32)
                         .values
@@ -231,6 +252,17 @@ def prepare_input_data(
             }
         )
     return input_dict
+
+
+def agent_dates(df: pd.DataFrame, input_data: dict) -> list:
+    """Hourly timestamps (Europe/Berlin) of the days the agent was run on.
+
+    prepare_input_data keys days by the UTC date of the feature index and skips
+    incomplete or NaN days, so only those days have DRL day-ahead bids for the
+    rolling intrinsic to stack on.
+    """
+    utc_days = pd.Index(df.index.tz_convert("utc").date).map(lambda d: d.isoformat())
+    return df[utc_days.isin(list(input_data))].index.tz_convert("Europe/Berlin").tolist()
 
 
 # Define a linear learning rate schedule

@@ -9,9 +9,12 @@ from dotenv import load_dotenv
 from loguru import logger
 from pulp import GUROBI, PULP_CBC_CMD, LpMaximize, LpProblem, LpVariable, lpSum
 
+from src.shared.solver import cbc_solver
 from src.shared.config import (
     COORDINATED_STACKED_RI_QH_TRAINING_OUTPUT_CSV,
     LOGGING_PATH_COORDINATED,
+    DA_PRICE,
+    INTRADAY_TRANSACTIONS_TABLE,
 )
 from src.shared.folder_versioning import get_current_dir_version
 
@@ -27,8 +30,10 @@ else:
     password_for_url = ""
 
 POSTGRES_DB_NAME = os.getenv("POSTGRES_DB_NAME")
-CONNECTION = f"postgres://elli{password_for_url}@127.0.0.1/{POSTGRES_DB_NAME}"
-CONNECTION_ALCHEMY = f"postgresql://elli{password_for_url}@127.0.0.1/{POSTGRES_DB_NAME}"
+POSTGRES_USER = os.getenv("POSTGRES_USER")
+POSTGRES_DB_HOST = os.getenv("POSTGRES_DB_HOST")
+CONNECTION = f"postgres://{POSTGRES_USER}{password_for_url}@{POSTGRES_DB_HOST}/{POSTGRES_DB_NAME}"
+CONNECTION_ALCHEMY = f"postgresql+psycopg2://{POSTGRES_USER}{password_for_url}@{POSTGRES_DB_HOST}/{POSTGRES_DB_NAME}"
 
 
 def get_average_prices(
@@ -46,7 +51,7 @@ def get_average_prices(
 
     year = start_of_day.year
 
-    table_name = "transactions_intraday_de"
+    table_name = INTRADAY_TRANSACTIONS_TABLE
 
     # transform dates to work with str format
     execution_time_start_str = execution_time_start.strftime("%Y-%m-%d %H:%M:%S")
@@ -294,7 +299,7 @@ def run_optimization_quarterhours_repositioning(
     # m_battery.solve(GUROBI(msg=0))
 
     # Solve the problem
-    m_battery.solve(PULP_CBC_CMD(msg=0))
+    m_battery.solve(cbc_solver(msg=0))
 
     # print(f"Status: {LpStatus[m_battery.status]}")
     # print(f"Objective value: {m_battery.objective.value()}")

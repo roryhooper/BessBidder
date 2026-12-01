@@ -10,6 +10,12 @@ from loguru import logger
 from pulp import PULP_CBC_CMD, LpMaximize, LpProblem, LpVariable, lpSum  # GUROBI,
 from sqlalchemy import create_engine
 
+from src.shared.solver import cbc_solver
+from src.shared.config import (
+    DA_PRICE,
+    INTRADAY_TRANSACTIONS_TABLE,
+)
+
 load_dotenv()
 
 warnings.simplefilter(action="ignore", category=FutureWarning)
@@ -22,8 +28,10 @@ else:
 
 
 POSTGRES_DB_NAME = os.getenv("POSTGRES_DB_NAME")
-CONNECTION = f"postgres://elli{password_for_url}@127.0.0.1/{POSTGRES_DB_NAME}"
-CONNECTION_ALCHEMY = f"postgresql://elli{password_for_url}@127.0.0.1/{POSTGRES_DB_NAME}"
+POSTGRES_USER = os.getenv("POSTGRES_USER")
+POSTGRES_DB_HOST = os.getenv("POSTGRES_DB_HOST")
+CONNECTION = f"postgres://{POSTGRES_USER}{password_for_url}@{POSTGRES_DB_HOST}/{POSTGRES_DB_NAME}"
+CONNECTION_ALCHEMY = f"postgresql+psycopg2://{POSTGRES_USER}{password_for_url}@{POSTGRES_DB_HOST}/{POSTGRES_DB_NAME}"
 
 conn = psycopg2.connect(CONNECTION)
 conn_alchemy = create_engine(CONNECTION_ALCHEMY)
@@ -45,7 +53,7 @@ def get_average_prices(
     end_of_day = end_of_day.replace(hour=23, minute=45)
     year = start_of_day.year
 
-    table_name = "transactions_intraday_de"
+    table_name = INTRADAY_TRANSACTIONS_TABLE
 
     # transform dates to work with str format
     execution_time_start_str = execution_time_start.strftime("%Y-%m-%d %H:%M:%S")
@@ -143,7 +151,7 @@ def derive_day_ahead_trades_from_drl_output(
     #    return pd.DataFrame()
     df["side"] = ["buy" if x < 0 else "sell" for x in df.capacity_trade]
     df["net_volume"] = [abs(x) for x in df.capacity_trade]
-    df["profit"] = df.capacity_trade * df.epex_spot_60min_de_lu_eur_per_mwh
+    df["profit"] = df.capacity_trade * df[DA_PRICE]
     df.reset_index(inplace=True)
 
     day_ahead_market_clearing = (current_day - pd.Timedelta(days=1)).replace(hour=13)
@@ -155,7 +163,7 @@ def derive_day_ahead_trades_from_drl_output(
                     "execution_time": day_ahead_market_clearing,
                     "side": row["side"],
                     "quantity": row["net_volume"],
-                    "price": row["epex_spot_60min_de_lu_eur_per_mwh"],
+                    "price": row[DA_PRICE],
                     "product": row["time"],
                     "profit": row["profit"],
                 }
@@ -358,7 +366,7 @@ def run_optimization_quarterhours_repositioning(
     # m_battery.solve(GUROBI(msg=0))
 
     # Solve the problem
-    m_battery.solve(PULP_CBC_CMD(msg=0))
+    m_battery.solve(cbc_solver(msg=0))
 
     # print(f"Status: {LpStatus[m_battery.status]}")
     # print(f"Objective value: {m_battery.objective.value()}")
